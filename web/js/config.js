@@ -71,6 +71,9 @@ const AppConfig = {
     // its own set from the demo config.
     cameras: [],
 
+    // Music video sync: positive moves the picture ahead of the music.
+    musicVideoOffsetMs: 0,
+
     // Debug settings
     debug: {
         enabled: false,
@@ -92,6 +95,9 @@ const AppConfig = {
         if (config.scenes) AppConfig.scenes = config.scenes;
         if (config.home_assistant) {
             if (config.home_assistant.url) AppConfig.homeAssistant.url = config.home_assistant.url;
+        }
+        if (Number.isFinite(config.music_video?.sync_offset_ms)) {
+            AppConfig.musicVideoOffsetMs = config.music_video.sync_offset_ms;
         }
         if (Array.isArray(config.cameras) && config.cameras.length) {
             AppConfig.cameras = config.cameras;
