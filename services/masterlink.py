@@ -60,6 +60,7 @@ from lib.masterlink_provider import (
     PC2_SESSION_ML,
     ProviderRole,
 )
+from lib.powerlink_data import DEFAULT_INPUT, PowerLinkData
 from lib.watchdog import watchdog_loop
 
 logger = install_logging('beo-masterlink')
@@ -74,6 +75,10 @@ MIXER_PORT = int(os.getenv('MIXER_PORT', '8768'))
 # Device echoes actual volume via message types 0x03/0x1D at byte[3] & 0x7F.
 VOL_MAX = int(cfg("volume", "max", default=70))
 VOL_DEFAULT = int(cfg("volume", "default", default=30))
+# "beolab5" also sends PowerLink data messages (see lib/powerlink_data.py).
+SPEAKER_TYPE = (cfg("volume", "speaker_type", default="") or "").lower()
+# Which BeoLab 5 input to play: "spdif" or "powerlink" (analog).
+SPEAKER_INPUT = (cfg("volume", "speaker_input", default="") or DEFAULT_INPUT).lower()
 
 # Four orthogonal concerns this service owns:
 #
@@ -279,6 +284,8 @@ class PC2Device:
         # very hard if this is fudged").  RLock so sequences can nest
         # (audio_on → set_routing → send_message).
         self._tx_lock = threading.RLock()
+        self._pl_data = (PowerLinkData(self.send_message, SPEAKER_INPUT)
+                         if SPEAKER_TYPE == "beolab5" else None)
         # Track unknown USB message types we've already logged at INFO so
         # recurring background heartbeats (e.g. type 0x01, 0x1C every ~30s
         # on Church) don't flood the journal.
@@ -1036,6 +1043,8 @@ class PC2Device:
         """Mute or unmute speakers."""
         self.send_message([0xea, 0x80 if muted else 0x81])
         self.mixer_state['muted'] = muted
+        if self._pl_data:
+            self._pl_data.set_muted(muted)
         logger.info("Speakers %s", "MUTED" if muted else "UNMUTED")
 
     def set_volume(self, target):
@@ -1046,6 +1055,8 @@ class PC2Device:
         must use 0xEB 0x80 (up) / 0xEB 0x81 (down) one step at a time.
         """
         target = max(0, min(VOL_MAX, int(target)))
+        if self._pl_data:
+            self._pl_data.set_volume(target)
         with self._vol_lock:
             current = self.mixer_state['volume_confirmed']
             diff = target - current
@@ -1124,10 +1135,14 @@ class PC2Device:
             time.sleep(0.05)
             self.set_parameters(volume)
             time.sleep(0.1)
+        if self._pl_data:
+            self._pl_data.power_on(volume)
         logger.info("Audio ON at volume %d", volume)
 
     def audio_off(self):
         """Power off: route off → power off."""
+        if self._pl_data:
+            self._pl_data.power_off()
         with self._tx_lock:
             self.set_routing(local=False, distribute=False, from_ml=False)
             time.sleep(0.05)
@@ -1190,7 +1205,52 @@ class PC2Device:
         state = dict(self.mixer_state)
         state['volume_pct'] = state['volume']  # volume is already absolute
         state['connected'] = self.connected
+        if self._pl_data:
+            state['input'] = self._pl_data.speaker_input
         return web.json_response(state)
+
+    async def _handle_mixer_input(self, request):
+        """GET /mixer/input, POST /mixer/input  {"input": "spdif"|"powerlink"}
+
+        BeoLab 5 only (volume.speaker_type).  The choice is saved as
+        volume.speaker_input, so it survives a restart."""
+        if not self._pl_data:
+            return web.json_response(
+                {'ok': False, 'error': 'volume.speaker_type is not beolab5'}, status=409)
+        if request.method == 'POST':
+            try:
+                data = await request.json()
+                self._pl_data.set_input(str(data.get('input', '')).lower())
+            except (ValueError, AttributeError) as e:
+                return web.json_response({'ok': False, 'error': str(e)}, status=400)
+            logger.info("Speaker input: %s", self._pl_data.speaker_input)
+            await self._save_speaker_input(self._pl_data.speaker_input)
+        return web.json_response({'ok': True, 'input': self._pl_data.speaker_input})
+
+    async def _save_speaker_input(self, speaker_input):
+        """Best effort: the switch has already happened if this fails."""
+        from lib.config import _SEARCH_PATHS
+        path = next((p for p in _SEARCH_PATHS if os.path.exists(p)), None)
+        if not path:
+            logger.warning("No config.json found; speaker input not persisted")
+            return
+
+        def _do_save():
+            with open(path) as f:
+                data = json.load(f)
+            volume = data.setdefault('volume', {})
+            if volume.get('speaker_input') == speaker_input:
+                return
+            volume['speaker_input'] = speaker_input
+            tmp = path + '.input.tmp'
+            with open(tmp, 'w') as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, path)
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, _do_save)
+        except Exception as e:
+            logger.warning("Speaker input persist failed (%s): %s", path, e)
 
     async def _handle_mixer_distribute(self, request):
         """POST /mixer/distribute  {"on": true/false}
@@ -1586,6 +1646,8 @@ class PC2Device:
         app.router.add_post('/mixer/power', self._handle_mixer_power)
         app.router.add_post('/mixer/mute', self._handle_mixer_mute)
         app.router.add_get('/mixer/status', self._handle_mixer_status)
+        app.router.add_get('/mixer/input', self._handle_mixer_input)
+        app.router.add_post('/mixer/input', self._handle_mixer_input)
         app.router.add_post('/mixer/distribute', self._handle_mixer_distribute)
         app.router.add_get('/mixer/tone', self._handle_mixer_tone)
         app.router.add_post('/mixer/tone', self._handle_mixer_tone)
