@@ -13,7 +13,7 @@
 #   PC2Device.set_address_filter         ← pc2/pc2device.cpp   PC2Device::set_address_filter
 #   PC2Device.speaker_power              ← pc2/mixer.cpp       PC2Mixer::speaker_power
 #   PC2Device.speaker_mute               ← pc2/mixer.cpp       PC2Mixer::speaker_mute
-#   PC2Device.set_volume (0xEB stepping) ← pc2/mixer.cpp       PC2Mixer::adjust_volume
+#   PC2Device._step_volume (0xEB steps)  ← pc2/mixer.cpp       PC2Mixer::adjust_volume
 #   PC2Device.set_routing                ← pc2/mixer.cpp       PC2Mixer::send_routing_state
 #   PC2Device.set_parameters             ← pc2/mixer.cpp       PC2Mixer::set_parameters
 #   PC2Device.send_ml_telegram           ← masterlink/telegram.cpp MasterlinkTelegram::serialize
@@ -71,7 +71,8 @@ ROUTER_URL = ROUTER_EVENT
 MIXER_PORT = int(os.getenv('MIXER_PORT', '8768'))
 
 # Volume — the PC2 0xE3 command sets volume as an absolute byte (0-127).
-# 0xEB steps increment/decrement by 1 in the same scale.
+# 0xEB steps increment/decrement by 1 in the same scale; firmware listed in
+# ABSOLUTE_VOLUME_FIRMWARE also takes an absolute level (see set_volume).
 # Device echoes actual volume via message types 0x03/0x1D at byte[3] & 0x7F.
 VOL_MAX = int(cfg("volume", "max", default=70))
 VOL_DEFAULT = int(cfg("volume", "default", default=30))
@@ -246,6 +247,12 @@ class PC2Device:
     RECONNECT_MAX_DELAY = 30.0    # Max retry delay
     RECONNECT_BACKOFF = 1.5       # Backoff multiplier
 
+    # Firmware known to take "EB <level>" (0-90) as an absolute volume, read
+    # from its disassembly.  Other versions are stepped.
+    ABSOLUTE_VOLUME_FIRMWARE = {(0x02, 0x36)}
+    ABSOLUTE_VOLUME_LIMIT = 90
+    ABSOLUTE_VOLUME_RISE = 5      # largest single increase; decreases go at once
+
     def __init__(self):
         self.dev = None
         self.running = False
@@ -275,7 +282,9 @@ class PC2Device:
         # Enabled via --ml-sniff; logs every USB packet in full hex.
         self.sniff_mode = False
         self._mixer_runner = None  # aiohttp AppRunner for cleanup
-        self._vol_lock = threading.Lock()  # serialize step-based volume changes
+        self._vol_lock = threading.Lock()  # serialize volume changes
+        self._firmware = None        # (major, minor) from USB message 0x49
+        self._unmute_volume = None   # volume chosen while muted, sent on unmute
         # Serializes USB TX across the three threads that send frames:
         # the sniffer thread (ML role replies), the sender-loop thread
         # (clock broadcasts), and default-executor threads (mixer HTTP).
@@ -344,6 +353,7 @@ class PC2Device:
     def _reconnect(self):
         """Try to reconnect to the PC2 device with exponential backoff."""
         self._release_device()
+        self._firmware = None   # may come back as a different board
         delay = self.RECONNECT_BASE_DELAY
 
         while self.running:
@@ -496,6 +506,9 @@ class PC2Device:
             self.mixer_state['volume_confirmed'] = vol
             self.mixer_state['volume'] = vol
             logger.debug("Mixer feedback: volume=%d", vol)
+        elif msg_type == 0x49 and len(message) >= 6:
+            self._firmware = (message[3], message[4])
+            logger.info("PC2 firmware %02X.%02X", *self._firmware)
         elif msg_type == 0x02:
             msg_data = self.process_beo4_keycode(timestamp, message)
             if msg_data and self._ir_passes_filter(msg_data):
@@ -1030,6 +1043,7 @@ class PC2Device:
                 self.send_message([0xea, 0x81])  # unmute
                 self.mixer_state['speakers_on'] = True
                 self.mixer_state['muted'] = False
+                self._unmute_volume = None   # audio_on sets the volume
                 logger.info("Speakers powered ON")
             else:
                 self.send_message([0xea, 0x80])  # mute first
@@ -1041,37 +1055,61 @@ class PC2Device:
 
     def speaker_mute(self, muted):
         """Mute or unmute speakers."""
-        self.send_message([0xea, 0x80 if muted else 0x81])
-        self.mixer_state['muted'] = muted
+        with self._vol_lock:
+            self.send_message([0xea, 0x80 if muted else 0x81])
+            self.mixer_state['muted'] = muted
+            if not muted and self._unmute_volume is not None:
+                # The unmute ramp has started, so this only moves its target.
+                time.sleep(0.02)
+                self.send_message([0xeb, self._unmute_volume])
+                self._unmute_volume = None
         if self._pl_data:
             self._pl_data.set_muted(muted)
         logger.info("Speakers %s", "MUTED" if muted else "UNMUTED")
 
     def set_volume(self, target):
-        """Set volume to an absolute value using 0xEB step commands.
+        """Set volume to an absolute value with 0xEB.
 
-        Steps from the device-confirmed volume to the target.
-        0xE3 (set_parameters) only works at power-on, so live changes
-        must use 0xEB 0x80 (up) / 0xEB 0x81 (down) one step at a time.
+        0xE3 (set_parameters) only stores a target for the power-on ramp, so
+        live changes use 0xEB: an absolute level where the firmware is known
+        to take one, otherwise one step at a time.
         """
         target = max(0, min(VOL_MAX, int(target)))
         if self._pl_data:
             self._pl_data.set_volume(target)
         with self._vol_lock:
-            current = self.mixer_state['volume_confirmed']
-            diff = target - current
-            if diff == 0:
+            if self._firmware in self.ABSOLUTE_VOLUME_FIRMWARE:
+                target = min(target, self.ABSOLUTE_VOLUME_LIMIT)
+                self._write_volume(target)
+            elif not self._step_volume(target):
                 return
-            direction = [0xeb, 0x80] if diff > 0 else [0xeb, 0x81]
-            for _ in range(abs(diff)):
-                self.send_message(direction)
-                time.sleep(0.02)
             # Update both tracked and confirmed so queued requests don't
             # re-step from a stale baseline (USB feedback may lag).
             self.mixer_state['volume'] = target
             self.mixer_state['volume_confirmed'] = target
-        logger.info("Volume set to %d (%d steps from confirmed %d)",
-                     target, abs(diff), current)
+        logger.info("Volume set to %d", target)
+
+    def _write_volume(self, target):
+        """Send absolute levels: down in one message, up in small jumps."""
+        if self.mixer_state['muted']:
+            # An absolute level sent now would be audible.
+            self._unmute_volume = target
+            return
+        level = self.mixer_state['volume_confirmed'] + self.ABSOLUTE_VOLUME_RISE
+        while level < target:
+            self.send_message([0xeb, level])
+            time.sleep(0.02)
+            level += self.ABSOLUTE_VOLUME_RISE
+        self.send_message([0xeb, target])
+
+    def _step_volume(self, target):
+        """Step from the device-confirmed volume; False if already there."""
+        diff = target - self.mixer_state['volume_confirmed']
+        direction = [0xeb, 0x80] if diff > 0 else [0xeb, 0x81]
+        for _ in range(abs(diff)):
+            self.send_message(direction)
+            time.sleep(0.02)
+        return diff != 0
 
     def set_routing(self, local=False, distribute=False, from_ml=False):
         """Set audio routing per libpc2 logic. All False = audio off."""
