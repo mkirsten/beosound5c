@@ -24,7 +24,31 @@ log = logging.getLogger('beo-source-spotify')
 API = "https://api.spotify.com/v1"
 
 
+DEFAULT_BLOCK = 60   # seconds to leave Spotify alone after a 429 without Retry-After
+
+
+class SpotifyUnavailable(Exception):
+    """Spotify didn't answer, which says nothing about what is playing."""
+
+
 class SpotifyConnect:
+    _blocked_until = 0.0
+
+    @property
+    def blocked(self) -> bool:
+        """True while Spotify has told us to stop asking (429)."""
+        return time.monotonic() < self._blocked_until
+
+    def _block(self, retry_after):
+        try:
+            seconds = max(1, int(retry_after))
+        except (TypeError, ValueError):
+            seconds = DEFAULT_BLOCK
+        self._blocked_until = time.monotonic() + seconds
+        log.warning("Spotify Web API: too many requests; not asking again for %d s "
+                    "(until %s)", seconds,
+                    time.strftime("%H:%M:%S", time.localtime(time.time() + seconds)))
+
     def __init__(self, auth, preferred_name: str = ""):
         self._auth = auth
         self._preferred = (preferred_name or "").strip().lower()
@@ -43,7 +67,10 @@ class SpotifyConnect:
             await self._session.close()
 
     async def _req(self, method: str, path: str, *, params=None, body=None):
-        """Return (status, parsed_json_or_None). Never raises."""
+        """Return (status, parsed_json_or_None). Never raises. While blocked,
+        answers 429 without asking Spotify."""
+        if self.blocked:
+            return 429, None
         try:
             token = await self._auth.get_token()
         except Exception as e:
@@ -54,6 +81,8 @@ class SpotifyConnect:
                 method, f"{API}{path}", params=params, json=body,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status == 429:
+                    self._block(resp.headers.get("Retry-After"))
                 text = await resp.text()
                 data = None
                 if text:
@@ -153,11 +182,14 @@ class SpotifyConnect:
         return current.get("uri", ""), [self._track(t) for t in data.get("queue") or [] if t]
 
     async def currently_playing(self):
-        """Return the current track dict from the Web API, or None."""
+        """Return the current track dict from the Web API, or None if nothing
+        is playing. Raises SpotifyUnavailable if Spotify didn't say."""
         asked_at = time.monotonic()
         status, data = await self._req("GET", "/me/player")
         answered_at = time.monotonic()
-        if status != 200 or not data:
+        if status not in (200, 204):
+            raise SpotifyUnavailable(f"HTTP {status}")
+        if not data:
             return None
         return {
             **self._track(data.get("item") or {}),

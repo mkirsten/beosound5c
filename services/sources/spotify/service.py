@@ -25,6 +25,7 @@ from aiohttp import web
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # Sibling imports (this directory)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from spotify_connect import SpotifyUnavailable
 from spotify_auth import SpotifyAuth, RemoteSpotifyAuth, missing_scopes
 from spotify_tokens import load_tokens, save_tokens, delete_tokens
 from pkce import (
@@ -54,9 +55,13 @@ PLAYLISTS_FILE = os.path.join(
     os.getenv('BS5C_BASE_PATH', PROJECT_ROOT),
     'web', 'json', 'spotify_playlists.json')
 
-POLL_INTERVAL = 3  # seconds between now-playing polls
+POLL_INTERVAL = 3  # seconds between now-playing polls of something on this network
+# Connect polls cost Web API quota: every 3 s used it up overnight.
+CONNECT_POLL_INTERVAL = 30
+CONNECT_FAST_POLLING = 15    # poll quickly this long after play or resume
+CONNECT_PAUSED_POLLING = 5 * 60  # stop asking Spotify after this long paused
 # A Connect position older than this means polling stopped; don't extrapolate.
-POSITION_MAX_AGE = 15
+POSITION_MAX_AGE = 45
 # After a skip, how long Spotify may keep reporting the old track before we
 # believe it over the track we expected.
 CONNECT_HOLD = 3
@@ -112,6 +117,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
     _connect_queue = ()      # upcoming tracks, so a skip shows at once
     _connect_hold_until = 0.0
     _connect_skip_gen = 0
+    _connect_fast_until = 0.0
     DIGIT_PLAYLISTS_FILE = os.path.join(
         os.getenv('BS5C_BASE_PATH', PROJECT_ROOT),
         'web', 'json', 'digit_playlists.json')
@@ -242,8 +248,10 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
                 task.cancel()
                 try:
                     await task
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     pass
+        if self._connect:
+            await self._connect.close()
         await self.register("gone")
 
     def _load_playlists(self):
@@ -909,6 +917,12 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         await self._poll_now_playing()
 
     async def _stop(self):
+        # In Connect mode the player isn't what plays. Only stop what we know we
+        # are playing: without a device name the Web API acts on whichever
+        # device is active.
+        if self._connect_mode and self.state == "playing":
+            if not await self._connect.pause():
+                log.warning("Spotify didn't stop")
         await self.player_stop()
         self.state = "stopped"
         self._stop_polling()
@@ -1068,6 +1082,12 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
     # -- Now-playing polling --
 
     def _start_polling(self):
+        if self._connect_mode:
+            # Spotify may say "nothing playing" for a moment after we start
+            # something; the slow poll would leave that showing. Start afresh,
+            # quickly, instead of waiting for a poll that may be 30 s away.
+            self._connect_fast_until = time.monotonic() + CONNECT_FAST_POLLING
+            self._stop_polling()
         if self._poll_task and not self._poll_task.done():
             return
         self._poll_task = asyncio.create_task(self._poll_loop())
@@ -1084,10 +1104,20 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         # drop everything we post as stale. 0 = use the latest command's.
         _action_ts_ctx.set(0.0)
         early_for = None
+        paused_since = None
         try:
             while self.state in ("playing", "paused"):
                 await self._poll_now_playing()
-                delay = POLL_INTERVAL
+                local = not self._connect_mode
+                if self.state != "paused":
+                    paused_since = None
+                elif paused_since is None:
+                    paused_since = time.monotonic()
+                elif not local and time.monotonic() - paused_since > CONNECT_PAUSED_POLLING:
+                    log.info("Paused: no longer asking Spotify what is playing")
+                    return
+                fast = local or time.monotonic() < self._connect_fast_until
+                delay = POLL_INTERVAL if fast else CONNECT_POLL_INTERVAL
                 # Catch the end of a track as it happens — once per track, in
                 # case Spotify sits on the last second.
                 at = self._connect_position()
@@ -1139,6 +1169,10 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         the Web API for state + track and broadcast metadata to the UI."""
         try:
             np = await self._connect.currently_playing()
+        except SpotifyUnavailable as e:
+            # Not the same as "nothing is playing": keep what we know.
+            log.debug("Spotify Connect poll: %s", e)
+            return
         except Exception as e:
             log.warning("Spotify Connect poll error: %s", e)
             self._connect_reading = None
@@ -1185,7 +1219,8 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         self._save_last_played()
         await self.post_media_update(
             title=track["title"], artist=track["artist"], album=track["album"],
-            artwork=track["artwork"], state="playing", reason="track_change",
+            artwork=track["artwork"], reason="track_change",
+            state="playing" if track.get("is_playing", True) else "paused",
             canvas_url=self._canvas.get_cached(uri) or "", track_uri=uri)
         if self._canvas.configured:
             self._spawn(self._fetch_and_broadcast_canvas(uri, self._track_gen),
@@ -1195,16 +1230,32 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         """Skip, showing the upcoming track (if known) straight away."""
         self._connect_skip_gen += 1
         self._connect_hold_until = 0.0
+        if self._connect.blocked:
+            upcoming = None   # it will be refused: don't show a track that won't come
+        gen = None
+        shown = (self._connect_track_uri, self._last_track_uri, self._connect_reading,
+                 self._last_media)
         if upcoming and upcoming.get("uri"):
             self._connect_expect(upcoming["uri"])
             self._connect_reading = {**upcoming, "is_playing": True,
                                      "position_ms": 0, "read_at": time.monotonic()}
+            gen = self._connect_skip_gen
             _, ok = await asyncio.gather(self._connect_show(upcoming), send())
         else:
             ok = await send()
         if not ok:
-            self._connect_track_uri = None   # show whatever is really playing
+            log.warning("Spotify didn't skip%s",
+                        " (too many requests)" if self._connect.blocked else "")
             self._connect_hold_until = 0.0
+            if upcoming and shown[0] and shown[3] and gen == self._connect_skip_gen:
+                # Go back to what we showed; the settle polls correct it if wrong.
+                (self._connect_track_uri, self._last_track_uri,
+                 self._connect_reading, media) = shown
+                self._track_gen += 1
+                self._save_last_played()
+                await self.post_media_update(
+                    **{**media, "track_uri": self._last_track_uri or ""},
+                    state=self.state, reason="track_change")
         self._spawn(self._connect_settle(self._connect_skip_gen, self._connect_track_uri,
                                          confirm=bool(upcoming)),
                     name="connect_settle")
