@@ -2,7 +2,9 @@
     'use strict';
 
     // ── Configuration ──
-    const IDLE_TIMEOUT = 30000;       // 30s inactivity before immersive
+    const SETTLE_TIMEOUT = 1500;      // laser and wheel at rest this long: immersive
+    const DEMO_TIMEOUT = 30000;       // same, in the browser emulator
+    const ARRIVAL_MS = 250;           // laser moved this recently: still arriving
     const ARTWORK_MS = 600;           // transition duration for idle enter/exit
     const OVERLAY_ANGLE_START = 200;  // laser angle where immersive starts
     const OVERLAY_ANGLE_END = 210;    // laser angle where immersive is fully active
@@ -14,6 +16,7 @@
     // ── State ──
     let progress = 0;           // 0 = normal, 1 = fully immersive
     let idleTimer = null;
+    let lastWheelAt = -Infinity;
     let isTracking = false;     // true while laser is actively driving progress
     let lastOverlayText = { title: '', artist: '', album: '' };
     let transitionCleanup = null;  // setTimeout ID for post-transition cleanup
@@ -304,7 +307,7 @@
             if (!isPlaying()) return;  // only go immersive if something is playing
             uiStore.setMenuVisible(false);
             animatedEnter();
-        }, IDLE_TIMEOUT);
+        }, window.AppConfig?.demo?.enabled ? DEMO_TIMEOUT : SETTLE_TIMEOUT);
     }
 
     function clearIdleTimer() {
@@ -341,6 +344,7 @@
 
         // 2. Wheel change: laser tracking + idle timer reset
         document.addEventListener('bs5c:wheel-change', () => {
+            lastWheelAt = performance.now();
             updateFromLaser();
             if (!isTracking) resetIdleTimer();
         });
@@ -371,6 +375,7 @@
                     // straight to immersive without waiting for media.
                     // The media_update that follows will populate the
                     // overlay text via the bs5c:media-text-updated path.
+                    const remoteStart = eagerEntryArmed;
                     if (eagerEntryArmed) {
                         eagerEntryArmed = false;
                         clearTimeout(eagerEntryArmedTimer);
@@ -381,6 +386,12 @@
                         // hiding the menu on a normal view would strand it.
                         if (uiStore.currentRoute !== 'menu/playing') return;
                         ensureOverlay();
+                        // Arriving by laser: the next step would bring the menu
+                        // straight back, so wait until it rests.
+                        if (!remoteStart && performance.now() - lastWheelAt < ARRIVAL_MS) {
+                            resetIdleTimer();
+                            return;
+                        }
                         uiStore.setMenuVisible(false);
                         animatedEnter();
                     }, 200);
@@ -412,6 +423,7 @@
         document.addEventListener('bs5c:playback-started', () => {
             if (localPlayPending) {
                 localPlayPending = false;
+                resetIdleTimer();   // it did nothing while nothing was playing
                 return;
             }
             if (!eagerEntryAllowed) return;
