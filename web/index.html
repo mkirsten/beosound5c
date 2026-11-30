@@ -61,7 +61,10 @@
                 </svg>
 
                 <!-- Angle Pointer SVG -->
-                <svg id="anglePointer" width="1024" height="768" style="position: absolute; z-index: 100;">
+                <div id="anglePointer">
+                    <!-- Drawn once, at 180 degrees with its centre at 0,0; ui-store.js
+                         only turns it about the arc's centre, which costs no repaint. -->
+                    <svg id="pointerSprite" width="800" height="100" viewBox="-400 -50 800 100">
                     <defs>
                         <radialGradient id="lineGradient">
                             <stop offset="0%" stop-color="rgba(102,153,255,0.45)" />
@@ -75,11 +78,12 @@
                             <stop offset="100%" stop-color="rgba(128,204,255,0)" />
                         </radialGradient>
                     </defs>
-                    <ellipse id="pointerDot" rx="45" ry="25" 
+                    <ellipse id="pointerDot" rx="25" ry="45"
                             fill="url(#dotGradient)"/>
-                    <ellipse id="pointerLine" rx="40" ry="400"
+                    <ellipse id="pointerLine" rx="400" ry="40"
                             fill="url(#lineGradient)"/>
-                </svg>
+                    </svg>
+                </div>
 
                 <!-- Menu Items -->
                 <div id="menuItems"></div>
