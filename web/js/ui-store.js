@@ -206,21 +206,13 @@ class UIStore {
 
     // ── Pointer ──
 
+    // The laser reports about 120 positions, 8 to 10 px apart on the arc. The
+    // pointer moves between them instead of jumping: a critically damped spring
+    // towards the latest one, softer when the steps come slowly. Selection,
+    // clicks and highlight use the laser itself and don't wait for it.
+
     updatePointer() {
-        const pointerDot = document.getElementById('pointerDot');
-        const pointerLine = document.getElementById('pointerLine');
         const mainMenu = document.getElementById('mainMenu');
-
-        const point = arcs.getArcPoint(this.menu.radius, 0, this.wheelPointerAngle);
-        const transform = `rotate(${this.wheelPointerAngle - 90}deg)`;
-
-        [pointerDot, pointerLine].forEach(element => {
-            element.setAttribute('cx', point.x);
-            element.setAttribute('cy', point.y);
-            element.style.transformOrigin = `${point.x}px ${point.y}px`;
-            element.style.transform = transform;
-        });
-
         if (mainMenu) {
             if (this.wheelPointerAngle > 203 || this.wheelPointerAngle < 155) {
                 mainMenu.classList.add('slide-out');
@@ -228,6 +220,51 @@ class UIStore {
                 mainMenu.classList.remove('slide-out');
             }
         }
+
+        const p = this._pointer ||= { angle: null, speed: 0, frame: null, last: 0, stepAt: 0, interval: 0 };
+        const now = performance.now();
+        if (p.angle === null) {
+            p.angle = this.wheelPointerAngle;
+            this._placePointer();
+            return;
+        }
+        if (p.target !== this.wheelPointerAngle) {
+            p.target = this.wheelPointerAngle;
+            const since = now - p.stepAt;
+            p.stepAt = now;
+            p.interval = since > 300 ? 0 : p.interval ? p.interval * 0.6 + since * 0.4 : since;
+        }
+        if (p.frame === null && p.angle !== this.wheelPointerAngle) {
+            p.last = now;
+            p.frame = requestAnimationFrame(t => this._movePointer(t));
+        }
+    }
+
+    _movePointer(now) {
+        const p = this._pointer, target = this.wheelPointerAngle;
+        const dt = Math.min(0.05, Math.max(0.001, (now - p.last) / 1000));
+        p.last = now;
+        const omega = 2 / Math.min(0.12, Math.max(0.045, p.interval / 1000));
+        const away = p.angle - target;
+        const push = (p.speed + omega * away) * dt, fade = Math.exp(-omega * dt);
+        p.angle = target + (away + push) * fade;
+        p.speed = (p.speed - omega * push) * fade;
+        const there = Math.abs(p.angle - target) < 0.004 && Math.abs(p.speed) < 0.05;
+        if (there) { p.angle = target; p.speed = 0; }
+        this._placePointer();
+        p.frame = there ? null : requestAnimationFrame(t => this._movePointer(t));
+    }
+
+    _placePointer() {
+        const sprite = document.getElementById('pointerSprite');
+        if (!sprite) return;
+        if (!sprite.style.left) {
+            // Its centre (400, 50 in the picture) lies on the arc at 180 degrees
+            sprite.style.left = `${arcs.cx - this.menu.radius - 400}px`;
+            sprite.style.top = `${arcs.cy - 50}px`;
+            sprite.style.transformOrigin = `${this.menu.radius + 400}px 50px`;
+        }
+        sprite.style.transform = `rotate(${(this._pointer.angle - 180).toFixed(4)}deg)`;
     }
 
     // ── Input handling ──
