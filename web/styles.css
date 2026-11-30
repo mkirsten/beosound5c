@@ -41,6 +41,7 @@ html, body {
   display: flex;
   justify-content: right;
   align-items: center;
+  white-space: nowrap;  /* long titles run left, not onto a second line */
   transition: font-weight 0.2s ease-in-out;
   cursor: pointer;
 }
@@ -1154,6 +1155,18 @@ body.playback-paused #now-playing .media-view-artwork img {
   color: rgba(255, 255, 255, 0.3);
   font-size: 13px;
   margin-top: 8px;
+}
+
+/* ── Audio inputs (text styles shared with AirPlay) ── */
+
+.audio-input-icon {
+  color: rgba(255, 255, 255, 0.35);
+  font-size: 72px;
+  line-height: 1.4;
+}
+
+.audio-input-icon.playing {
+  color: rgba(255, 255, 255, 0.85);
 }
 
 /* ── Spotify Canvas Video Panel ────────────────────────────────── */

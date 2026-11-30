@@ -258,7 +258,7 @@ async function handleMenuItemEvent(uiStore, data) {
     if (action === 'add') {
         // Try loading source script if preset not yet available
         if (data.preset && !window.SourcePresets?.[data.preset] && uiStore._loadSourceScript) {
-            await uiStore._loadSourceScript(data.preset);
+            await uiStore._loadSourceScript(data.preset, data.script);
         }
         const preset = data.preset && window.SourcePresets?.[data.preset];
         if (preset) {

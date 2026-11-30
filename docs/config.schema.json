@@ -242,6 +242,26 @@
       "additionalProperties": false
     },
 
+    "audio_inputs": {
+      "type": "object",
+      "description": "Sound cards and other PipeWire inputs to play as sources, by id. Use the id as a value in \"menu\". Needs player.type \"local\" or \"none\"; see docs/audio-inputs.md.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["device"],
+        "properties": {
+          "name": { "type": "string", "description": "Name shown on the display. Defaults to the id." },
+          "device": { "type": "string", "minLength": 1, "description": "Part of the input's PipeWire node name or description." },
+          "icon": { "type": "string", "description": "Phosphor icon name (without 'ph-' prefix).", "default": "waveform", "examples": ["vinyl-record", "cassette-tape", "television"] },
+          "gain_db": { "type": "number", "minimum": -40, "maximum": 20, "default": 0, "description": "Level adjustment, to match other sources. Positive values can clip." },
+          "silence_db": { "type": "number", "minimum": -110, "maximum": 0, "default": -55, "description": "Average level at or below this counts as silence." },
+          "silence_minutes": { "type": "number", "minimum": 0, "default": 10, "description": "Stop after this much silence; 0 means never. Auto-standby then turns the speakers off." },
+          "max_minutes": { "type": "number", "minimum": 0, "default": 120, "description": "Stop this long after the last use of a button or the wheel, whatever is playing; 0 means never." }
+        },
+        "additionalProperties": false
+      }
+    },
+
     "radio": {
       "type": "object",
       "description": "Internet radio source settings.",

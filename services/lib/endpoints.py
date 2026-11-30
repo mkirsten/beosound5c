@@ -25,6 +25,7 @@ SPOTIFY_PORT = 8771  # beo-source-spotify (also canvas endpoint)
 # 8772 and 8775 are the HTTPS setup pages of beo-source-spotify and
 # beo-source-apple-music (SSL_PORT in their service.py) — not free.
 AIRPLAY_PORT = 8782  # beo-source-airplay (also cover-art endpoint)
+AUDIO_INPUT_PORT = 8783  # beo-source-inputs (serves every audio input)
 RADIO_PORT = 8779    # beo-source-radio
 
 _BASE = "http://localhost"

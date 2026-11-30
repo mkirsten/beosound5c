@@ -1867,6 +1867,14 @@ function buildConfig() {
         const kn = src.key.replace(/ /g,'_').toLowerCase();
         const toggle = document.getElementById(`cfg-src-${kn}-toggle`);
         const enabled = src.fixed || (toggle && toggle.checked);
+        // Audio inputs have no toggle here: keep their entries, before SYSTEM.
+        if (src.key === 'SYSTEM') {
+            Object.entries((_cfg && _cfg.menu) || {}).forEach(([title, value]) => {
+                const id = typeof value === 'string' ? value
+                    : value?.id || title.toLowerCase().replace(/ /g, '_');
+                if (Object.hasOwn(cfg.audio_inputs || {}, id)) newMenu[title] = value;
+            });
+        }
         if (!enabled) return;
         if (src.isUrl) {
             const url = document.getElementById(`cfg-src-${kn}-url`)?.value?.trim();
