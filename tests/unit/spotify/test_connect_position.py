@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -58,3 +59,19 @@ def test_currently_playing_reports_position():
     np = asyncio.run(conn.currently_playing())
     assert (np["position_ms"], np["duration_ms"]) == (1234, 200_000)
     assert abs(time.monotonic() - np["read_at"]) < 1
+
+
+def test_seek_moves_the_position_at_once():
+    s = SpotifyService.__new__(SpotifyService)
+    s._connect_mode, s._connect_track_uri = True, "spotify:track:A"
+    s._connect_reading = {"position_ms": 1000, "duration_ms": 200_000,
+                          "is_playing": False, "read_at": time.monotonic()}
+    s._connect = MagicMock(seek=AsyncMock(return_value=True))
+    assert asyncio.run(s._seek(90_000))
+    s._connect.seek.assert_awaited_once_with(90_000)
+    assert s._connect_position()[0] == 90_000
+    s._connect.seek.return_value = False
+    assert not asyncio.run(s._seek(10)) and s._connect_position()[0] == 90_000
+    assert not asyncio.run(s._seek("10")) and not asyncio.run(s._seek(None))
+    s._connect_reading = None
+    assert not asyncio.run(s._seek(10))

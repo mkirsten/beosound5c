@@ -116,6 +116,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
     _connect_reading = None  # last currently_playing() result
     _connect_queue = ()      # upcoming tracks, so a skip shows at once
     _connect_hold_until = 0.0
+    _connect_shown_playing = True   # what the PLAYING view was last told
     _connect_skip_gen = 0
     _connect_fast_until = 0.0
     DIGIT_PLAYLISTS_FILE = os.path.join(
@@ -382,7 +383,21 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             "position_ms": position_ms,
             "duration_ms": duration_ms,
             "state": "playing" if playing else "paused",
+            "seekable": True,
         }, headers=self._cors_headers())
+
+    async def _seek(self, position_ms) -> bool:
+        """Move within the track, in Connect mode (else the player does it)."""
+        reading, uri = self._connect_position(), self._connect_track_uri
+        if reading is None or not uri or not isinstance(position_ms, int):
+            return False
+        position_ms = max(0, min(position_ms, reading[1]))
+        if not await self._connect.seek(position_ms):
+            return False
+        if self._connect_reading and self._connect_track_uri == uri:
+            self._connect_reading = {**self._connect_reading, "position_ms": position_ms,
+                                     "read_at": time.monotonic()}
+        return True
 
     async def _handle_canvas(self, request):
         """GET /canvas?track_id=<id> — return canvas URL for a track.
@@ -646,6 +661,10 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
 
         elif cmd == 'prev':
             await self._prev()
+
+        elif cmd == 'seek':
+            return {'state': self.state,
+                    'seeked': await self._seek(data.get('position_ms'))}
 
         elif cmd == 'stop':
             await self._stop()
@@ -1203,6 +1222,10 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             self._connect_track_uri = uri
             await self._connect_show(np)
             self._spawn(self._connect_refresh_queue(), name="connect_queue")
+        elif uri and np["is_playing"] != self._connect_shown_playing:
+            # Same track, paused or resumed: the PLAYING view must know.
+            self._connect_shown_playing = np["is_playing"]
+            await self._connect_post(np, "update")
 
     def _connect_expect(self, uri):
         """We just asked for this track; ignore the old one for a moment."""
@@ -1217,14 +1240,18 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         self._last_track_uri = uri
         self._track_gen += 1
         self._save_last_played()
-        await self.post_media_update(
-            title=track["title"], artist=track["artist"], album=track["album"],
-            artwork=track["artwork"], reason="track_change",
-            state="playing" if track.get("is_playing", True) else "paused",
-            canvas_url=self._canvas.get_cached(uri) or "", track_uri=uri)
+        self._connect_shown_playing = track.get("is_playing", True)
+        await self._connect_post(track, "track_change")
         if self._canvas.configured:
             self._spawn(self._fetch_and_broadcast_canvas(uri, self._track_gen),
                         name="canvas_fetch")
+
+    async def _connect_post(self, track, reason):
+        await self.post_media_update(
+            title=track["title"], artist=track["artist"], album=track["album"],
+            artwork=track["artwork"], reason=reason,
+            state="playing" if track.get("is_playing", True) else "paused",
+            canvas_url=self._canvas.get_cached(track["uri"]) or "", track_uri=track["uri"])
 
     async def _connect_skip(self, send, upcoming):
         """Skip, showing the upcoming track (if known) straight away."""

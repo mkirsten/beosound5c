@@ -246,3 +246,19 @@ def test_stop_stops_spotify(svc, state, paused):
     asyncio.run(svc._stop())
     assert svc._connect.pause.await_count == int(paused)
     assert svc.state == "stopped"
+
+
+def test_pausing_in_the_app_reaches_the_playing_view(svc):
+    """It kept "playing", so a music video ran on against a clock that stood."""
+    states = []
+
+    async def post(title="", state="", reason="", **kw):
+        states.append((title, state, reason))
+    svc.post_media_update = post
+
+    async def go():
+        for is_playing in (True, False, False, True):
+            svc._connect.currently_playing.return_value = playing("A", is_playing=is_playing)
+            await svc._poll_connect_now_playing()
+    asyncio.run(go())
+    assert states == [("A", "paused", "update"), ("A", "playing", "update")]

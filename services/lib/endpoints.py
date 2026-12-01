@@ -51,6 +51,8 @@ def source_url(port: int, path: str) -> str:
     return f"{_BASE}:{port}{path}"
 
 
+PLAYER_SEEK = player_url("/player/seek")
+
 # ── Stable convenience constants ───────────────────────────────────────
 # Only URLs used in multiple files are exported as constants; one-off
 # URLs should use the builders above so the path lives at the call site.

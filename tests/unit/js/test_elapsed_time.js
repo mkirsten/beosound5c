@@ -33,11 +33,13 @@ function fakeRow() {
 
 const node = fakeRow();          // .media-view-time
 const overlayRow = fakeRow();    // .immersive-info-time
+const videoRow = fakeRow();      // .canvas-time
 
 global.document = {
     readyState: 'complete',
     getElementById: () => node,
-    querySelector: (sel) => sel === '.immersive-info-time' ? overlayRow : null,
+    querySelector: (sel) => sel === '.immersive-info-time' ? overlayRow
+        : sel === '.canvas-time' ? videoRow : null,
 };
 let mirrorRefreshes = 0;
 global.window = {};
@@ -117,6 +119,7 @@ describe('every place the text appears', () => {
         assert.equal(node.textContent, '0:30 / 1:30');
         assert.equal(overlayRow.textContent, '0:30 / 1:30');
         assert.ok(overlayRow.classList.contains('has-time'));
+        assert.equal(videoRow.textContent, '0:30 / 1:30');
     });
 
     it('re-syncs the mirror only when the text actually changed', () => {

@@ -1205,3 +1205,20 @@ body.playback-paused #now-playing .media-view-artwork img {
   transition: width 0.1s linear;
 }
 
+/* Nothing playing (media-manager.js): an empty page, not an empty cover */
+body:not(.has-media) #now-playing > * {
+  visibility: hidden !important;
+}
+/* A missing artist or album keeps its line */
+#now-playing :is(.media-view-artist, .media-view-album):empty::before {
+  content: '\00a0';
+}
+
+/* Only for the layouts in playing-layouts.css */
+.playing-shade,
+.progress-orbit,
+.bend,
+.bend-gap,
+.canvas-text {
+  display: none;
+}

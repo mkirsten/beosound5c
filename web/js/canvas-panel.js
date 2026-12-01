@@ -65,6 +65,11 @@
         container.innerHTML =
             '<video class="canvas-video" autoplay muted playsinline></video>' +
             '<div class="canvas-text-mirror"></div>' +
+            // Instead of the mirror in all layouts but "classic"
+            '<div class="canvas-text">' +
+                '<div class="canvas-title"></div><div class="canvas-artist"></div>' +
+                '<div class="canvas-album"></div><div class="canvas-time"></div>' +
+            '</div>' +
             '<div class="canvas-progress"><div class="canvas-progress-fill"></div></div>';
 
         video = container.querySelector('.canvas-video');
@@ -127,7 +132,19 @@
         });
     }
 
+    function fillText() {
+        var info = window.uiStore && window.uiStore.mediaInfo;
+        if (!info || !container) return;
+        ['title', 'artist', 'album'].forEach(function(name) {
+            var el = container.querySelector('.canvas-' + name);
+            var text = info[name] === '—' ? '' : info[name] || '';
+            if (el.textContent !== text) el.textContent = text;
+            if (name === 'title') el.classList.toggle('is-long', text.length > 34);
+        });
+    }
+
     function syncTextMirror() {
+        fillText();
         var src = document.querySelector('.immersive-info');
         if (!src || !textMirror) return;
         var rect = src.getBoundingClientRect();
