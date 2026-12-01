@@ -1953,7 +1953,10 @@ class ArcList {
         
         // Restore parent data and view
         this.restoreParentView();
-        
+
+        // Or the shade over the list stays, and the list is dim from then on
+        document.getElementById('hierarchy-background')?.classList.remove('active');
+
         // Simple delay then render
         await this.delay(300);
         this.render();
