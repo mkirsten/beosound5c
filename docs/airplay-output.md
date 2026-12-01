@@ -43,7 +43,7 @@ Speakers are matched against the receiver's **friendly name**, not its node
 name. PipeWire names RAOP sinks after the device address:
 
 ```
-raop_sink.WinterGarden.local.10.0.41.137.7000
+raop_sink.WinterGarden.local.192.168.1.137.7000
 ```
 
 so matching on the node name would break on a new DHCP lease. Matching is a

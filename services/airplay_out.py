@@ -14,7 +14,7 @@ keeps running exactly as before. Each mirror is one pw-loopback process:
 
 Speakers are matched by friendly name rather than by node name, because
 PipeWire names RAOP sinks after the device's address
-(``raop_sink.WinterGarden.local.10.0.41.137.7000``) and that changes with a
+(``raop_sink.WinterGarden.local.192.168.1.137.7000``) and that changes with a
 DHCP lease. The sinks also come and go as devices sleep and mDNS records
 expire, so this service reconciles continuously instead of linking once.
 
