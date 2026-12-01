@@ -2,7 +2,9 @@
     'use strict';
 
     // ── Configuration ──
-    const IDLE_TIMEOUT = 30000;       // 30s inactivity before immersive
+    const SETTLE_TIMEOUT = 1500;      // laser and wheel at rest this long: immersive
+    const DEMO_TIMEOUT = 30000;       // same, in the browser emulator
+    const ARRIVAL_MS = 250;           // laser moved this recently: still arriving
     const ARTWORK_MS = 600;           // transition duration for idle enter/exit
     const OVERLAY_ANGLE_START = 200;  // laser angle where immersive starts
     const OVERLAY_ANGLE_END = 210;    // laser angle where immersive is fully active
@@ -13,7 +15,9 @@
 
     // ── State ──
     let progress = 0;           // 0 = normal, 1 = fully immersive
+    let settleTimer = null;
     let idleTimer = null;
+    let lastWheelAt = -Infinity;
     let isTracking = false;     // true while laser is actively driving progress
     let lastOverlayText = { title: '', artist: '', album: '' };
     let transitionCleanup = null;  // setTimeout ID for post-transition cleanup
@@ -75,6 +79,10 @@
         const info = container.querySelector('.media-view-info');
         const overlay = ensureOverlay();
 
+        clearTimeout(settleTimer);
+        if (p < 1) unsettle(artwork);
+        else settleTimer = setTimeout(settle, ARTWORK_MS + 50);
+
         if (p <= 0) {
             // Fully normal
             container.classList.remove('immersive-active');
@@ -88,7 +96,7 @@
         container.classList.add('immersive-active');
 
         // Artwork transform: interpolate from identity to full immersive
-        if (artwork) {
+        if (artwork && !artwork._settledTransform) {
             artwork.style.transform = `translate(${TX * p}px, ${TY * p}px) scale(${1 + SCALE_EXTRA * p})`;
         }
 
@@ -109,6 +117,42 @@
             const overlayOpacity = p > 0.5 ? (p - 0.5) * 2 : 0;
             overlay.style.opacity = String(overlayOpacity);
         }
+    }
+
+    // ── Artwork at rest ──
+    // The zoom is for the movement only. Left zoomed, the artwork showed a thin
+    // black line (Firefox, Intel graphics), so at rest it is laid out at its
+    // real size, on whole pixels, where the zoom had put it.
+
+    function settle() {
+        settleTimer = null;
+        const container = getContainer();
+        const artwork = container?.querySelector('.media-view-artwork');
+        if (!artwork || artwork._settledTransform || progress < 1) return;
+        const a = artwork.getBoundingClientRect(), c = container.getBoundingClientRect();
+        if (!a.width) return;
+        artwork._settledTransform = artwork.style.transform;
+        // No inline transform or transition, not even "none": hardware-input.js
+        // puts anything that mentions them on a graphics layer of its own.
+        container.classList.add('immersive-settled');
+        Object.assign(artwork.style, {
+            transform: '', position: 'absolute', margin: '0',
+            left: `${Math.round(a.left) - c.left}px`, top: `${Math.round(a.top) - c.top}px`,
+            width: `${Math.round(a.width)}px`, height: `${Math.round(a.height)}px`,
+        });
+    }
+
+    /** Back to the zoomed state, so that a movement can start from it. */
+    function unsettle(artwork) {
+        if (!artwork?._settledTransform) return;
+        Object.assign(artwork.style, {
+            transform: artwork._settledTransform, position: '', margin: '',
+            left: '', top: '', width: '', height: '',
+        });
+        artwork._settledTransform = null;
+        artwork.offsetHeight;   // apply before transitions are back
+        getContainer()?.classList.remove('immersive-settled');
+        artwork.offsetHeight;
     }
 
     // ── Canvas / music-video indicator dots ──
@@ -304,7 +348,7 @@
             if (!isPlaying()) return;  // only go immersive if something is playing
             uiStore.setMenuVisible(false);
             animatedEnter();
-        }, IDLE_TIMEOUT);
+        }, window.AppConfig?.demo?.enabled ? DEMO_TIMEOUT : SETTLE_TIMEOUT);
     }
 
     function clearIdleTimer() {
@@ -341,6 +385,7 @@
 
         // 2. Wheel change: laser tracking + idle timer reset
         document.addEventListener('bs5c:wheel-change', () => {
+            lastWheelAt = performance.now();
             updateFromLaser();
             if (!isTracking) resetIdleTimer();
         });
@@ -371,6 +416,7 @@
                     // straight to immersive without waiting for media.
                     // The media_update that follows will populate the
                     // overlay text via the bs5c:media-text-updated path.
+                    const remoteStart = eagerEntryArmed;
                     if (eagerEntryArmed) {
                         eagerEntryArmed = false;
                         clearTimeout(eagerEntryArmedTimer);
@@ -381,6 +427,12 @@
                         // hiding the menu on a normal view would strand it.
                         if (uiStore.currentRoute !== 'menu/playing') return;
                         ensureOverlay();
+                        // Arriving by laser: the next step would bring the menu
+                        // straight back, so wait until it rests.
+                        if (!remoteStart && performance.now() - lastWheelAt < ARRIVAL_MS) {
+                            resetIdleTimer();
+                            return;
+                        }
                         uiStore.setMenuVisible(false);
                         animatedEnter();
                     }, 200);
@@ -412,6 +464,7 @@
         document.addEventListener('bs5c:playback-started', () => {
             if (localPlayPending) {
                 localPlayPending = false;
+                resetIdleTimer();   // it did nothing while nothing was playing
                 return;
             }
             if (!eagerEntryAllowed) return;
