@@ -142,6 +142,9 @@ class LibrespotClient:
     async def prev_track(self) -> bool:
         return await self._post('/player/prev')
 
+    async def seek(self, position_ms: int) -> bool:
+        return await self._post('/player/seek', {'position': position_ms})
+
     async def stop_playback(self) -> bool:
         return await self._post('/player/pause')
 

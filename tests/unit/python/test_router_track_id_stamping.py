@@ -165,3 +165,31 @@ class TestTrackIdStamping:
         assert "_track_uri" not in r.media.state
         assert "_validated_source_id" not in r.media.state
         assert "_validated_reason" not in r.media.state
+
+
+class TestPausedKeepsTheVideo:
+    """A pause is an update too. Without the video's address in it the UI took
+    the video away, and started it anew on resume."""
+
+    def _post(self, r, **kw):
+        _run(r._handle_media_post(_FakeRequest(
+            {"title": "T", "artist": "A", "_reason": "update", **kw})))
+        return r.media.state["music_video_url"]
+
+    def test_known_video_stays(self):
+        r = _make_router()
+        r._music_video_client = MagicMock()
+        r._music_video_client.get_cached.return_value = "http://v"
+        assert self._post(r, state="paused") == "http://v"
+        assert self._post(r, state="playing") == "http://v"
+
+    def test_pause_starts_no_lookup(self):
+        r = _make_router()
+        spawned = []
+        r._spawn = lambda coro, name=None: (spawned.append(name), coro.close())
+        r._music_video_client = MagicMock()
+        r._music_video_client.get_cached.return_value = None
+        assert self._post(r, state="paused") == ""
+        assert "music_video_inject" not in spawned
+        self._post(r, state="playing")
+        assert "music_video_inject" in spawned

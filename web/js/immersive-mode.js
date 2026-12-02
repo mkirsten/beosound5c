@@ -2,18 +2,33 @@
     'use strict';
 
     // ── Configuration ──
-    const IDLE_TIMEOUT = 30000;       // 30s inactivity before immersive
+    const SETTLE_TIMEOUT = 1500;      // laser and wheel at rest this long: immersive
+    const DEMO_TIMEOUT = 30000;       // same, in the browser emulator
+    const ARRIVAL_MS = 250;           // laser moved this recently: still arriving
     const ARTWORK_MS = 600;           // transition duration for idle enter/exit
     const OVERLAY_ANGLE_START = 200;  // laser angle where immersive starts
     const OVERLAY_ANGLE_END = 210;    // laser angle where immersive is fully active
     const OVERLAY_RANGE = OVERLAY_ANGLE_END - OVERLAY_ANGLE_START; // 10 degrees
 
-    // Transform targets at full immersive (progress = 1)
+    // Full-screen views: where the artwork is (left, top, size on the screen).
+    // The rest of each is in playing-layouts.css, under body.playing-<name>.
+    const VIEWS = {
+        classic: null,            // styles.css alone
+        orbit: [152, 36, 568],    // the words under the artwork
+        dock:  [316, 64, 640],    // artwork cut by the wheel's circle, words to its left
+        curve: [56, 124, 520],    // words that follow the wheel
+        edge:  [0, 0, 768],       // artwork from top to bottom, words on it
+    };
+    const VIEW_TEXT_MS = 200;
+
+    // Artwork in the classic view at full immersive (progress = 1)
     const TX = -243, TY = 50, SCALE_EXTRA = 0.21;
 
     // ── State ──
     let progress = 0;           // 0 = normal, 1 = fully immersive
+    let settleTimer = null;
     let idleTimer = null;
+    let lastWheelAt = -Infinity;
     let isTracking = false;     // true while laser is actively driving progress
     let lastOverlayText = { title: '', artist: '', album: '' };
     let transitionCleanup = null;  // setTimeout ID for post-transition cleanup
@@ -28,6 +43,67 @@
     // and stays in the menu: only starts from *elsewhere* (Sonos/Spotify
     // app, BeoRemote, HA) pull the screen into immersive.
     let localPlayPending = false;
+
+    // Chosen in SYSTEM > Display.
+    const chosenView = () => {
+        const name = window.DisplaySettings?.get('playing_view');
+        return name in VIEWS ? name : 'classic';
+    };
+    let view = chosenView();
+    let viewTimer = null;
+
+    function showViewClass() {
+        const classes = document.body?.classList;
+        if (!classes) return;
+        for (const name of Object.keys(VIEWS)) classes.toggle(`playing-${name}`, name === view);
+        const sheet = document.getElementById('playing-layouts');
+        if (sheet) sheet.media = view === 'classic' ? 'not all' : 'all';
+        bendText();
+    }
+
+    function artworkTransform(p) {
+        if (view === 'classic') return `translate(${TX * p}px, ${TY * p}px) scale(${1 + SCALE_EXTRA * p})`;
+        const [x, y, size] = VIEWS[view];
+        // from 520 px at 300,56
+        return `translate(${(x + size / 2 - 560) * p}px, ${(y + size / 2 - 316) * p}px) ` +
+            `scale(${1 + (size / 520 - 1) * p})`;
+    }
+
+    function setView(name) {
+        if (name === view) return;
+        view = name;
+        const container = getContainer();
+        if (!container || !isPartiallyImmersive()) { showViewClass(); return; }
+        // The artwork glides; the words go, and come back in their new place.
+        container.classList.add('view-changing');
+        unsettle(container.querySelector('.media-view-artwork'));
+        enableIdleTransitions();
+        container.offsetHeight;
+        applyProgress(1);
+        scheduleTransitionCleanup();
+        clearTimeout(viewTimer);
+        viewTimer = setTimeout(() => {
+            showViewClass();
+            container.offsetHeight;
+            container.classList.remove('view-changing');
+        }, VIEW_TEXT_MS);
+    }
+
+    /** Words along the wheel: their last line always ends at the same height. */
+    function bendText() {
+        const overlay = getContainer()?.querySelector('.immersive-info');
+        const gap = overlay?.querySelector('.bend-gap');
+        if (!gap || view !== 'curve') return;
+        let height = 384;
+        // Lines change length as they move, so settle in a few steps.
+        for (let i = 0; i < 6; i++) {
+            gap.style.height = `${height}px`;
+            const last = [...overlay.children].reverse().find(el => el.offsetHeight && el !== gap);
+            if (!last) return;
+            height = Math.max(60, height + 644 - last.offsetTop - last.offsetHeight);
+        }
+        gap.style.height = `${height}px`;
+    }
 
     function isFullyImmersive() { return progress >= 1; }
     function isPartiallyImmersive() { return progress > 0; }
@@ -52,13 +128,11 @@
             el = document.createElement('div');
             el.className = 'immersive-info';
             el.innerHTML =
+                '<div class="bend"></div><div class="bend-gap"></div>' +
                 '<div class="immersive-info-state"></div>' +
                 '<div class="immersive-info-title"></div>' +
                 '<div class="immersive-info-artist"></div>' +
                 '<div class="immersive-info-album"></div>' +
-                // Same row as the normal panel. The canvas text mirror
-                // clones this overlay wholesale, so adding it here is also
-                // what puts the clock over a canvas or a music video.
                 '<div class="immersive-info-time"></div>';
             container.appendChild(el);
         }
@@ -75,12 +149,17 @@
         const info = container.querySelector('.media-view-info');
         const overlay = ensureOverlay();
 
+        clearTimeout(settleTimer);
+        if (p < 1) unsettle(artwork);
+        else settleTimer = setTimeout(settle, ARTWORK_MS + 50);
+
         if (p <= 0) {
             // Fully normal
             container.classList.remove('immersive-active');
             if (artwork) artwork.style.transform = '';
+            container.style.removeProperty('--im');
             if (info) { info.style.opacity = ''; info.style.pointerEvents = ''; }
-            if (overlay) overlay.style.opacity = '0';
+            if (overlay) overlay.style.opacity = view === 'classic' ? '0' : '';
             return;
         }
 
@@ -88,27 +167,64 @@
         container.classList.add('immersive-active');
 
         // Artwork transform: interpolate from identity to full immersive
-        if (artwork) {
-            artwork.style.transform = `translate(${TX * p}px, ${TY * p}px) scale(${1 + SCALE_EXTRA * p})`;
+        if (artwork && !artwork._settledTransform) {
+            artwork.style.transform = artworkTransform(p);
         }
 
-        // Info fades out in the first half of progress
+        // Classic: the info fades out in the first half of progress. Otherwise
+        // playing-layouts.css does it all, from this variable (hardware-input.js
+        // interferes with inline transforms).
+        const classic = view === 'classic';
+        container.style.setProperty('--im', String(p));
         if (info) {
             const infoOpacity = Math.max(0, 1 - p * 2);
-            info.style.opacity = String(infoOpacity);
-            info.style.pointerEvents = infoOpacity < 0.1 ? 'none' : '';
+            info.style.opacity = classic ? String(infoOpacity) : '';
+            info.style.pointerEvents = classic && infoOpacity < 0.1 ? 'none' : '';
         }
 
-        // Sync overlay text just before it becomes visible
+        // Have the text ready just before it becomes visible
         if (p > 0.4) {
             syncOverlayText(false);
         }
 
-        // Overlay fades in during the second half of progress
-        if (overlay) {
-            const overlayOpacity = p > 0.5 ? (p - 0.5) * 2 : 0;
-            overlay.style.opacity = String(overlayOpacity);
-        }
+        // Classic: the overlay fades in during the second half
+        if (overlay) overlay.style.opacity = classic ? String(p > 0.5 ? (p - 0.5) * 2 : 0) : '';
+    }
+
+    // ── Artwork at rest ──
+    // The zoom is for the movement only. Left zoomed, the artwork showed a thin
+    // black line (Firefox, Intel graphics), so at rest it is laid out at its
+    // real size, on whole pixels, where the zoom had put it.
+
+    function settle() {
+        settleTimer = null;
+        const container = getContainer();
+        const artwork = container?.querySelector('.media-view-artwork');
+        if (!artwork || artwork._settledTransform || progress < 1) return;
+        const a = artwork.getBoundingClientRect(), c = container.getBoundingClientRect();
+        if (!a.width) return;
+        artwork._settledTransform = artwork.style.transform;
+        // No inline transform or transition, not even "none": hardware-input.js
+        // puts anything that mentions them on a graphics layer of its own.
+        container.classList.add('immersive-settled');
+        Object.assign(artwork.style, {
+            transform: '', position: 'absolute', margin: '0',
+            left: `${Math.round(a.left) - c.left}px`, top: `${Math.round(a.top) - c.top}px`,
+            width: `${Math.round(a.width)}px`, height: `${Math.round(a.height)}px`,
+        });
+    }
+
+    /** Back to the zoomed state, so that a movement can start from it. */
+    function unsettle(artwork) {
+        if (!artwork?._settledTransform) return;
+        Object.assign(artwork.style, {
+            transform: artwork._settledTransform, position: '', margin: '',
+            left: '', top: '', width: '', height: '',
+        });
+        artwork._settledTransform = null;
+        artwork.offsetHeight;   // apply before transitions are back
+        getContainer()?.classList.remove('immersive-settled');
+        artwork.offsetHeight;
     }
 
     // ── Canvas / music-video indicator dots ──
@@ -119,10 +235,11 @@
         const mi = window.uiStore && window.uiStore.mediaInfo;
         const hasCanvas = !!(mi && mi.canvas_url);
         const hasVideo  = !!(mi && mi.music_video_url);
-        const titleEl  = overlay.querySelector('.immersive-info-title');
-        const artistEl = overlay.querySelector('.immersive-info-artist');
-        if (titleEl)  titleEl.classList.toggle('has-canvas', hasCanvas);
-        if (artistEl) artistEl.classList.toggle('has-video',  hasVideo);
+        const mark = (selector, name, on) => {
+            for (const el of getContainer().querySelectorAll(selector)) el.classList.toggle(name, on);
+        };
+        mark('.immersive-info-title, .media-view-title', 'has-canvas', hasCanvas);
+        mark('.immersive-info-artist, .media-view-artist', 'has-video', hasVideo);
     }
 
     // ── Smooth text update with per-field fade ──
@@ -135,7 +252,7 @@
         const newText = {
             title: mi?.title || '',
             artist: mi?.artist || '',
-            album: mi?.album || ''
+            album: mi?.album === '—' ? '' : mi?.album || ''
         };
 
         const fields = [
@@ -155,6 +272,7 @@
                 setTimeout(() => {
                     f.el.textContent = newVal;
                     f.el.style.opacity = '';
+                    bendText();
                 }, 250);
             } else {
                 // Instant update
@@ -162,8 +280,11 @@
             }
         }
 
+        overlay.querySelector('.immersive-info-title')
+            ?.classList.toggle('is-long', newText.title.length > 34);
         lastOverlayText = { ...newText };
         syncOverlayDots();
+        bendText();
     }
 
     // ── Laser-driven progressive animation ──
@@ -304,7 +425,7 @@
             if (!isPlaying()) return;  // only go immersive if something is playing
             uiStore.setMenuVisible(false);
             animatedEnter();
-        }, IDLE_TIMEOUT);
+        }, window.AppConfig?.demo?.enabled ? DEMO_TIMEOUT : SETTLE_TIMEOUT);
     }
 
     function clearIdleTimer() {
@@ -317,6 +438,8 @@
     function init() {
         const uiStore = window.uiStore;
         if (!uiStore) { setTimeout(init, 200); return; }
+        showViewClass();
+        document.addEventListener('bs5c:display-settings', () => setView(chosenView()));
 
         // Demo mode never enters immersive on its own. On a device, arriving at
         // a playing view and getting full-bleed artwork is the point; in the
@@ -341,6 +464,7 @@
 
         // 2. Wheel change: laser tracking + idle timer reset
         document.addEventListener('bs5c:wheel-change', () => {
+            lastWheelAt = performance.now();
             updateFromLaser();
             if (!isTracking) resetIdleTimer();
         });
@@ -371,6 +495,7 @@
                     // straight to immersive without waiting for media.
                     // The media_update that follows will populate the
                     // overlay text via the bs5c:media-text-updated path.
+                    const remoteStart = eagerEntryArmed;
                     if (eagerEntryArmed) {
                         eagerEntryArmed = false;
                         clearTimeout(eagerEntryArmedTimer);
@@ -381,6 +506,12 @@
                         // hiding the menu on a normal view would strand it.
                         if (uiStore.currentRoute !== 'menu/playing') return;
                         ensureOverlay();
+                        // Arriving by laser: the next step would bring the menu
+                        // straight back, so wait until it rests.
+                        if (!remoteStart && performance.now() - lastWheelAt < ARRIVAL_MS) {
+                            resetIdleTimer();
+                            return;
+                        }
                         uiStore.setMenuVisible(false);
                         animatedEnter();
                     }, 200);
@@ -393,6 +524,9 @@
 
         // 4. Media text updated: sync overlay text on track change
         document.addEventListener('bs5c:media-text-updated', () => {
+            const title = document.getElementById('media-title');
+            title?.classList.toggle('is-long', title.textContent.length > 36);
+            title?.classList.toggle('is-longer', title.textContent.length > 48);
             syncOverlayText(true);
         });
 
@@ -412,6 +546,7 @@
         document.addEventListener('bs5c:playback-started', () => {
             if (localPlayPending) {
                 localPlayPending = false;
+                resetIdleTimer();   // it did nothing while nothing was playing
                 return;
             }
             if (!eagerEntryAllowed) return;
@@ -490,10 +625,13 @@
         exit: animatedExit,
         armEagerEntry,
         noteLocalPlayIntent,
+        get view() { return view; },
         get active() { return isPartiallyImmersive(); },
         get progress() { return progress; },
         syncText: () => syncOverlayText(false)
     };
+
+    if (document.body) showViewClass();   // before the first picture
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => setTimeout(init, 200));

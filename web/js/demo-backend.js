@@ -229,6 +229,16 @@
             }));
         }
 
+        // The wheel on full-screen PLAYING, and SYSTEM > Display (of which the
+        // browser's own copy is all the demo keeps).
+        if (url.includes('/router/seek')) {
+            positionMs = JSON.parse(init.body).position_ms;
+            return Promise.resolve(jsonResponse({ status: 'ok' }));
+        }
+        if (url.includes('/router/display')) {
+            return Promise.resolve(jsonResponse({}));
+        }
+
         // Where the track is. The demo already runs a position ticker for
         // the media view, so the clock reads the same number the artwork
         // does rather than inventing a second one that drifts from it.
@@ -238,6 +248,7 @@
                 position_ms: positionMs,
                 duration_ms: DURATION_MS,
                 state: 'playing',
+                seekable: true,
             }));
         }
 

@@ -361,6 +361,7 @@ class PlayerBase:
         app.router.add_post("/player/announce", self._handle_announce)
         app.router.add_get("/player/media", self._handle_media)
         app.router.add_get("/player/position", self._handle_position)
+        app.router.add_post("/player/seek", self._handle_seek)
         app.router.add_get("/player/queue", self._handle_queue)
         app.router.add_post("/player/play_from_queue", self._handle_play_from_queue)
         app.router.add_post("/player/play_track_radio", self._handle_play_track_radio)
@@ -682,7 +683,27 @@ class PlayerBase:
             "position_ms": position_ms,
             "duration_ms": duration_ms,
             "state": self._current_playback_state,
+            "seekable": type(self).seek is not PlayerBase.seek,
         }, headers=self._cors_headers())
+
+    async def _handle_seek(self, request: web.Request) -> web.Response:
+        """POST /player/seek {"position_ms": n} — ``seeked`` says if it did.
+
+        Only for a track this player has a position for; what it can't see
+        isn't its to move."""
+        try:
+            position_ms = int((await request.json())["position_ms"])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "position_ms required"}, status=400,
+                                     headers=self._cors_headers())
+        seeked = (type(self).seek is not PlayerBase.seek
+                  and await self.get_position() is not None
+                  and await self.seek(max(0, position_ms)))
+        return web.json_response({"seeked": bool(seeked)}, headers=self._cors_headers())
+
+    async def seek(self, position_ms: int) -> bool:
+        """Move within the track. Override together with get_position()."""
+        return False
 
     async def get_position(self) -> tuple[int, int] | None:
         """Live ``(position_ms, duration_ms)``, or None if unavailable.
