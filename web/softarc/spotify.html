@@ -7,7 +7,10 @@
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="splash.css">
     <link rel="stylesheet" href="../assets/phosphor/phosphor.css">
-    <style>:root { --splash-accent: #1ED760; }</style>
+    <link rel="stylesheet" href="browse-list.css">
+    <style>
+        :root { --splash-accent: #1ED760; }
+    </style>
 </head>
 <body>
     <div id="app">
@@ -24,6 +27,9 @@
     <script src="../js/emulator-bridge.js"></script>
     <script src="../assets/qrcode.min.js"></script>
     <script src="script.js"></script>
+    <script src="smooth-list.js"></script>
+    <script src="playlist-browse.js"></script>
+    <script src="browse-list.js"></script>
     <style>
         .checklist-screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: flex-start; justify-content: center; padding-top: 120px; background: #000; }
         .checklist-card { font-family: 'Helvetica Neue', sans-serif; }
@@ -277,7 +283,7 @@
         // remap items from parentData and only keep id/name/image.
         const SHUFFLE_IMAGE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' fill='%23333333'/%3E%3Cg transform='translate(3 3) scale(0.75)'%3E%3Cpath d='M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z' fill='white'/%3E%3C/g%3E%3C/svg%3E";
 
-        class SpotifyArcList extends ArcList {
+        class SpotifyArcList extends BrowseArcList {
             async loadData() {
                 await super.loadData();
                 if (!Array.isArray(this.parentData)) return; // load failed — no toggle
@@ -372,22 +378,66 @@
                 if ((this.viewMode === 'parent' || this.viewMode === 'single')
                         && this._isShuffleCentered()) {
                     this.snapToNearest();
-                    // Blue flash on GO press (mirrors base behaviour)
-                    const goEl = this.container.querySelector('.arc-item.selected');
-                    if (goEl) {
-                        goEl.classList.add('go-flash');
-                        setTimeout(() => goEl.classList.remove('go-flash'), 400);
-                    }
-                    await this._toggleShuffle();
-                    return;
+                    this._flash();
+                    return this._toggleShuffle();
                 }
                 return super.sendGoWebhook();
             }
 
-            async enterChildView() {
-                // Action item — nothing to drill into (LEFT is a no-op here)
-                if (this.viewMode === 'parent' && this._isShuffleCentered()) return;
-                return super.enterChildView();
+            _actionCentered() { return this._isShuffleCentered(); }
+
+            /** Artists' own photos, from Spotify, kept once seen. Spotify answers
+             *  for one artist at a time: the nearest first, a few at once. */
+            async _artistPhotos(level) {
+                const KEY = 'spotify_artist_photos';
+                await null;   // the list is showing by now, where it is
+                let known = {};
+                try { known = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { /* none */ }
+                const keep = () => {
+                    try { localStorage.setItem(KEY, JSON.stringify(known)); } catch (e) { /* no storage */ }
+                };
+                const show = (item) => {
+                    const photo = known[item.artistId];
+                    if (!photo || item.image === photo) return;
+                    item.image = photo;
+                    const img = this.container.querySelector(
+                        `.arc-item[data-child-item="true"][data-item-id="${CSS.escape(item.id)}"] img.item-image`);
+                    if (img) img.src = photo;
+                };
+                level.items.forEach(show);
+                const here = level === this._levels?.[this._levels.length - 1] ? Math.round(this.currentIndex) : 0;
+                const missing = level.items
+                    .map((item, at) => ({ item, away: Math.abs(at - here) }))
+                    .filter(({ item }) => item.artistId && !(item.artistId in known))
+                    .sort((a, b) => a.away - b.away)
+                    .map(({ item }) => item);
+                if (!missing.length) return;
+                let token;
+                try {
+                    const base = this.config.spotifyStatusUrl.replace(/\/status$/, '');
+                    token = (await (await fetch(`${base}/token`)).json()).access_token;
+                } catch (e) { /* service unreachable */ }
+                if (!token) return;
+                let stop = false, got = 0;
+                const one = async (item) => {
+                    const resp = await fetch(`https://api.spotify.com/v1/artists/${encodeURIComponent(item.artistId)}`,
+                        { headers: { Authorization: `Bearer ${token}` } });
+                    if (!resp.ok) {
+                        // Too many, or not allowed: the rest another time
+                        if (resp.status === 429 || resp.status === 401 || resp.status === 403) stop = true;
+                        return;
+                    }
+                    known[item.artistId] = PlaylistBrowse.photoOf((await resp.json()).images);
+                    show(item);
+                    if (++got % 20 === 0) keep();
+                };
+                const worker = async () => {
+                    while (missing.length && !stop) {
+                        try { await one(missing.shift()); } catch (e) { stop = true; }
+                    }
+                };
+                await Promise.all([worker(), worker(), worker(), worker()]);
+                keep();
             }
         }
 

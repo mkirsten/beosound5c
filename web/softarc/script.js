@@ -259,12 +259,16 @@ class ArcList {
                         this.savedParentIndex = parentInfo.savedParentIndex || 0;
                         this.viewMode = 'child';
                         
-                        // Load children and set position
-                        this.loadParentChildrenFromRestore(childIndex);
-                        
-                        // Also create the breadcrumb element after a delay to ensure DOM is ready
+                        // Its children, as opening it shows them, where they were
+                        this.loadParentChildren();
+                        this.currentIndex = Math.max(0, Math.min(this.items.length - 1, childIndex));
+                        this.targetIndex = this.currentIndex;
+
+                        // Its card on the left, once the DOM is ready
                         setTimeout(() => {
-                            this.createBreadcrumbFromRestore();
+                            if (this.viewMode !== 'child' || this.container.querySelector('.arc-item.breadcrumb')) return;
+                            this.createBreadcrumbElement();
+                            this.updateCounter();
                         }, 100);
                         
                         console.log('Restored child view:', parent.name, 'position:', childIndex);
@@ -286,80 +290,6 @@ class ArcList {
         }
     }
 
-    /**
-     * Load playlist songs when restoring from saved state
-     */
-    loadParentChildrenFromRestore(childIndex) {
-        if (!this.selectedParent || !this.selectedParent[this.config.parentKey]) {
-            console.error('No children found for parent during restore');
-            return;
-        }
-        
-        // Convert children to items format
-        const children = this.selectedParent[this.config.parentKey];
-        if (this.config.childNameMapper) {
-            this.items = children.map((child, index) => this.config.childNameMapper(child, index, children));
-        } else {
-            this.items = children.map(child => ({
-                id: child.id,
-                name: child.name || child.title || 'Unnamed Item',
-                image: child.image || 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSIjMzMzMzMzIi8+Cjx0ZXh0IHg9IjMyIiB5PSI0MCIgZm9udC1mYW1pbHk9IkFyaWFsLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjI0IiBmaWxsPSIjZmZmZmZmIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj7imqo8L3RleHQ+Cjwvc3ZnPgo='
-            }));
-        }
-        
-        // Set position
-        this.currentIndex = Math.max(0, Math.min(this.items.length - 1, childIndex));
-        this.targetIndex = this.currentIndex;
-        
-        // Update display
-        this.totalItemsDisplay.textContent = this.items.length;
-        console.log('Loaded', this.items.length, 'children for restore');
-    }
-    
-    /**
-     * Create breadcrumb element when restoring from saved child view
-     */
-    createBreadcrumbFromRestore() {
-        if (!this.selectedParent || this.viewMode !== 'child') return;
-        
-        // Check if breadcrumb already exists
-        if (document.querySelector('.arc-item.breadcrumb')) return;
-        
-        // Create breadcrumb element
-        const breadcrumb = document.createElement('div');
-        breadcrumb.className = 'arc-item breadcrumb';
-        breadcrumb.dataset.animatedParent = 'true';
-        
-        // Position at the left - adjusted for fixed-width layout
-        const BREADCRUMB_ABSOLUTE_X = -320; // Positioned left but not too far
-        breadcrumb.style.transform = `translate(${BREADCRUMB_ABSOLUTE_X}px, 0px) scale(1)`;
-        breadcrumb.style.position = 'absolute';
-        breadcrumb.style.top = '50%';
-        breadcrumb.style.left = '50%';
-        breadcrumb.style.marginLeft = '-140px'; // Half of 280px width
-        breadcrumb.style.marginTop = '-64px';
-        breadcrumb.style.opacity = '1'; // Full opacity
-        breadcrumb.style.zIndex = '10';
-        breadcrumb.style.pointerEvents = 'auto';
-        
-        // Add content
-        const nameEl = document.createElement('div');
-        nameEl.className = 'item-name';
-        nameEl.textContent = this.selectedParent.name;
-        
-        const imgContainer = document.createElement('div');
-        imgContainer.className = 'item-image-container';
-        
-        const imgEl = this.createImageElement(this.selectedParent);
-
-        imgContainer.appendChild(imgEl);
-        breadcrumb.appendChild(nameEl);
-        breadcrumb.appendChild(imgContainer);
-        
-        this.container.appendChild(breadcrumb);
-        
-        console.log('Created breadcrumb from restore for:', this.selectedParent.name);
-    }
 
     /**
      * Set up keyboard event listeners and auto-snap functionality
@@ -606,12 +536,20 @@ class ArcList {
     }
     
     /**
+     * Where the selected item stands, from the middle of the list
+     */
+    getCenterPosition() {
+        return ArcMath.getItemPosition(0, this.config.arc);
+    }
+
+    /**
      * Calculate which items should be visible and their positions/properties
      * Returns array of items with their visual properties (position, scale, opacity, etc.)
      */
     getVisibleItems() {
         return ArcMath.getVisibleItems(this.currentIndex, this.items, {
             middleIndex: this.MIDDLE_INDEX,
+            ...this.config.arc,
         }).map(item => ({
             ...item,
             opacity: 1,
@@ -1248,9 +1186,7 @@ class ArcList {
         
         
         // Use consistent absolute center position for return
-        const CENTER_ABSOLUTE_X = 100; // Always return to same absolute center position
-        const returnX = CENTER_ABSOLUTE_X;
-        const returnY = 0; // Always return with Y=0 for horizontal movement
+        const { x: returnX, y: returnY } = this.getCenterPosition();
         
         
         // Phase 1: Completely fade out tracks
@@ -1468,8 +1404,7 @@ class ArcList {
                 this.originalBreadcrumbPosition = { x: currentX, y: currentY };
                 
                 // Set consistent absolute positions
-                const BREADCRUMB_ABSOLUTE_X = -320; // Always move to same absolute left position
-                const CENTER_ABSOLUTE_X = 100; // Always return to same absolute center position
+                const BREADCRUMB_ABSOLUTE_X = this.config.breadcrumbX ?? -320;
                 
                 
                 // Set up element for direct animation
@@ -1481,8 +1416,8 @@ class ArcList {
                 selectedElement.style.zIndex = '10';
                 selectedElement.style.pointerEvents = 'auto';
                 
-                // Start from current position (no vertical movement)
-                selectedElement.style.transform = `translate(${currentX}px, 0px) scale(1)`;
+                // Start from current position
+                selectedElement.style.transform = `translate(${currentX}px, ${currentY}px) scale(1)`;
                 selectedElement.style.transition = 'none'; // No transition for initial position
                 
                 // Add breadcrumb class
@@ -1581,7 +1516,7 @@ class ArcList {
         breadcrumb.className = 'arc-item breadcrumb';
         
         // Apply direct breadcrumb positioning for consistency (updated position and opacity)
-        const BREADCRUMB_ABSOLUTE_X = -320; // Target breadcrumb X position
+        const BREADCRUMB_ABSOLUTE_X = this.config.breadcrumbX ?? -320;
         const lockedY = 0; // LOCK Y position to prevent any vertical movement
         
         breadcrumb.style.transform = `translate(${BREADCRUMB_ABSOLUTE_X}px, ${lockedY}px) scale(1)`;
@@ -1823,9 +1758,7 @@ class ArcList {
             
             // Position calculations from getVisibleItems for center item
             const scale = 1.0; // Center item is full scale
-            const baseXOffset = 100;
-            const x = baseXOffset; // Center position has no additional offset
-            const y = 0; // Center position has no vertical offset
+            const { x, y } = this.getCenterPosition();
             
             // Apply the target transform after a tiny delay to ensure transition works
             requestAnimationFrame(() => {
@@ -1953,7 +1886,10 @@ class ArcList {
         
         // Restore parent data and view
         this.restoreParentView();
-        
+
+        // Or the shade over the list stays, and the list is dim from then on
+        document.getElementById('hierarchy-background')?.classList.remove('active');
+
         // Simple delay then render
         await this.delay(300);
         this.render();
@@ -2088,6 +2024,14 @@ class ArcList {
     }
 
     /**
+     * In the child view: whether GO plays the parent as a whole (from the top,
+     * or anywhere if shuffled) rather than from the selected child
+     */
+    playsWholeParent() {
+        return false;
+    }
+
+    /**
      * Send webhook with appropriate ID based on current view mode
      */
     async sendGoWebhook() {
@@ -2191,8 +2135,8 @@ class ArcList {
                 const rawId = (this.parentData[Math.round(this.currentIndex)] || this.items[Math.round(this.currentIndex)]).id;
                 cmdPayload = { command: 'play_playlist', playlist_id: rawId };
             } else if (this.viewMode === 'child') {
-                const trackIdx = Math.round(this.currentIndex);
-                cmdPayload = { command: 'play_playlist', playlist_id: this.selectedParent.id, track_index: trackIdx };
+                cmdPayload = { command: 'play_playlist', playlist_id: this.selectedParent.id };
+                if (!this.playsWholeParent()) cmdPayload.track_index = Math.round(this.currentIndex);
             }
 
             if (cmdPayload) {
