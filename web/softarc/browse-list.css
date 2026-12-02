@@ -1,0 +1,36 @@
+/* The music services' playlists (browse-list.js) */
+/* The reset in styles.css doesn't take, and 8 px off is off the wheel's middle */
+body { margin: 0; }
+/* smooth-list.js moves the cards itself, and gives the names one size
+   to wrap at. Coming and going still fade. */
+.smooth-list .arc-item:not(.breadcrumb):not(.breadcrumb-slide-right):not(.track-exit) {
+    transition: opacity 75ms ease-out;
+}
+.smooth-list .arc-item .item-name {
+    font-size: 1.125rem !important;
+    font-weight: 600 !important;
+    transform-origin: right center;
+    transition: none;
+}
+.smooth-list .arc-item:not(.breadcrumb) .item-name { margin-left: -36px; }
+.smooth-list .item-image { transition: box-shadow 150ms ease-out; }
+/* An artist: round */
+.arc-item.folder .item-image { border-radius: 50%; }
+/* The opened playlist's name, as plain as its order under it */
+.arc-item.breadcrumb .item-name { color: #fff !important; font-weight: 600 !important; }
+/* Where the list is goes under the opened playlist's name instead */
+.counter { display: none; }
+.crumb-info {
+    position: absolute; text-align: right; white-space: nowrap; pointer-events: none;
+}
+.crumb-info .order { color: #fff; font-size: 1.125rem; font-weight: 600; }
+.crumb-info .place { color: rgba(255, 255, 255, 0.5); font-size: 0.875rem; margin-top: 0.15rem; }
+/* The letter the list is at, while it spins fast: over the playlist's card */
+#big-letter {
+    position: absolute; left: 138px; top: 304px; width: 160px; height: 160px;
+    border-radius: 24px; background: rgba(20, 20, 20, 0.82);
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 110px; font-weight: 600;
+    z-index: 90; opacity: 0; transition: opacity 250ms ease-out; pointer-events: none;
+}
+#big-letter.on { opacity: 1; transition-duration: 60ms; }
