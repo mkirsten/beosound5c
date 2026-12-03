@@ -55,6 +55,9 @@ const AppConfig = {
     // Radio source (Radio Browser)
     radioServiceUrl: 'http://localhost:8779',
 
+    // MasterLink/PowerLink mixer (volume, tone, speaker input)
+    mixerUrl: 'http://localhost:8768',
+
     // Player service (Sonos/BlueSound — for direct transport commands)
     playerUrl: 'http://localhost:8766',
 

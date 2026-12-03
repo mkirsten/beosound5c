@@ -13,7 +13,7 @@
 #   PC2Device.set_address_filter         ← pc2/pc2device.cpp   PC2Device::set_address_filter
 #   PC2Device.speaker_power              ← pc2/mixer.cpp       PC2Mixer::speaker_power
 #   PC2Device.speaker_mute               ← pc2/mixer.cpp       PC2Mixer::speaker_mute
-#   PC2Device.set_volume (0xEB stepping) ← pc2/mixer.cpp       PC2Mixer::adjust_volume
+#   PC2Device._step_volume (0xEB steps)  ← pc2/mixer.cpp       PC2Mixer::adjust_volume
 #   PC2Device.set_routing                ← pc2/mixer.cpp       PC2Mixer::send_routing_state
 #   PC2Device.set_parameters             ← pc2/mixer.cpp       PC2Mixer::set_parameters
 #   PC2Device.send_ml_telegram           ← masterlink/telegram.cpp MasterlinkTelegram::serialize
@@ -60,6 +60,7 @@ from lib.masterlink_provider import (
     PC2_SESSION_ML,
     ProviderRole,
 )
+from lib.powerlink_data import DEFAULT_INPUT, PowerLinkData
 from lib.watchdog import watchdog_loop
 
 logger = install_logging('beo-masterlink')
@@ -70,10 +71,15 @@ ROUTER_URL = ROUTER_EVENT
 MIXER_PORT = int(os.getenv('MIXER_PORT', '8768'))
 
 # Volume — the PC2 0xE3 command sets volume as an absolute byte (0-127).
-# 0xEB steps increment/decrement by 1 in the same scale.
+# 0xEB steps increment/decrement by 1 in the same scale; firmware listed in
+# ABSOLUTE_VOLUME_FIRMWARE also takes an absolute level (see set_volume).
 # Device echoes actual volume via message types 0x03/0x1D at byte[3] & 0x7F.
 VOL_MAX = int(cfg("volume", "max", default=70))
 VOL_DEFAULT = int(cfg("volume", "default", default=30))
+# "beolab5" also sends PowerLink data messages (see lib/powerlink_data.py).
+SPEAKER_TYPE = (cfg("volume", "speaker_type", default="") or "").lower()
+# Which BeoLab 5 input to play: "spdif" or "powerlink" (analog).
+SPEAKER_INPUT = (cfg("volume", "speaker_input", default="") or DEFAULT_INPUT).lower()
 
 # Four orthogonal concerns this service owns:
 #
@@ -241,6 +247,12 @@ class PC2Device:
     RECONNECT_MAX_DELAY = 30.0    # Max retry delay
     RECONNECT_BACKOFF = 1.5       # Backoff multiplier
 
+    # Firmware known to take "EB <level>" (0-90) as an absolute volume, read
+    # from its disassembly.  Other versions are stepped.
+    ABSOLUTE_VOLUME_FIRMWARE = {(0x02, 0x36)}
+    ABSOLUTE_VOLUME_LIMIT = 90
+    ABSOLUTE_VOLUME_RISE = 5      # largest single increase; decreases go at once
+
     def __init__(self):
         self.dev = None
         self.running = False
@@ -270,7 +282,9 @@ class PC2Device:
         # Enabled via --ml-sniff; logs every USB packet in full hex.
         self.sniff_mode = False
         self._mixer_runner = None  # aiohttp AppRunner for cleanup
-        self._vol_lock = threading.Lock()  # serialize step-based volume changes
+        self._vol_lock = threading.Lock()  # serialize volume changes
+        self._firmware = None        # (major, minor) from USB message 0x49
+        self._unmute_volume = None   # volume chosen while muted, sent on unmute
         # Serializes USB TX across the three threads that send frames:
         # the sniffer thread (ML role replies), the sender-loop thread
         # (clock broadcasts), and default-executor threads (mixer HTTP).
@@ -279,6 +293,8 @@ class PC2Device:
         # very hard if this is fudged").  RLock so sequences can nest
         # (audio_on → set_routing → send_message).
         self._tx_lock = threading.RLock()
+        self._pl_data = (PowerLinkData(self.send_message, SPEAKER_INPUT)
+                         if SPEAKER_TYPE == "beolab5" else None)
         # Track unknown USB message types we've already logged at INFO so
         # recurring background heartbeats (e.g. type 0x01, 0x1C every ~30s
         # on Church) don't flood the journal.
@@ -337,6 +353,7 @@ class PC2Device:
     def _reconnect(self):
         """Try to reconnect to the PC2 device with exponential backoff."""
         self._release_device()
+        self._firmware = None   # may come back as a different board
         delay = self.RECONNECT_BASE_DELAY
 
         while self.running:
@@ -489,6 +506,9 @@ class PC2Device:
             self.mixer_state['volume_confirmed'] = vol
             self.mixer_state['volume'] = vol
             logger.debug("Mixer feedback: volume=%d", vol)
+        elif msg_type == 0x49 and len(message) >= 6:
+            self._firmware = (message[3], message[4])
+            logger.info("PC2 firmware %02X.%02X", *self._firmware)
         elif msg_type == 0x02:
             msg_data = self.process_beo4_keycode(timestamp, message)
             if msg_data and self._ir_passes_filter(msg_data):
@@ -1023,6 +1043,7 @@ class PC2Device:
                 self.send_message([0xea, 0x81])  # unmute
                 self.mixer_state['speakers_on'] = True
                 self.mixer_state['muted'] = False
+                self._unmute_volume = None   # audio_on sets the volume
                 logger.info("Speakers powered ON")
             else:
                 self.send_message([0xea, 0x80])  # mute first
@@ -1034,33 +1055,61 @@ class PC2Device:
 
     def speaker_mute(self, muted):
         """Mute or unmute speakers."""
-        self.send_message([0xea, 0x80 if muted else 0x81])
-        self.mixer_state['muted'] = muted
+        with self._vol_lock:
+            self.send_message([0xea, 0x80 if muted else 0x81])
+            self.mixer_state['muted'] = muted
+            if not muted and self._unmute_volume is not None:
+                # The unmute ramp has started, so this only moves its target.
+                time.sleep(0.02)
+                self.send_message([0xeb, self._unmute_volume])
+                self._unmute_volume = None
+        if self._pl_data:
+            self._pl_data.set_muted(muted)
         logger.info("Speakers %s", "MUTED" if muted else "UNMUTED")
 
     def set_volume(self, target):
-        """Set volume to an absolute value using 0xEB step commands.
+        """Set volume to an absolute value with 0xEB.
 
-        Steps from the device-confirmed volume to the target.
-        0xE3 (set_parameters) only works at power-on, so live changes
-        must use 0xEB 0x80 (up) / 0xEB 0x81 (down) one step at a time.
+        0xE3 (set_parameters) only stores a target for the power-on ramp, so
+        live changes use 0xEB: an absolute level where the firmware is known
+        to take one, otherwise one step at a time.
         """
         target = max(0, min(VOL_MAX, int(target)))
+        if self._pl_data:
+            self._pl_data.set_volume(target)
         with self._vol_lock:
-            current = self.mixer_state['volume_confirmed']
-            diff = target - current
-            if diff == 0:
+            if self._firmware in self.ABSOLUTE_VOLUME_FIRMWARE:
+                target = min(target, self.ABSOLUTE_VOLUME_LIMIT)
+                self._write_volume(target)
+            elif not self._step_volume(target):
                 return
-            direction = [0xeb, 0x80] if diff > 0 else [0xeb, 0x81]
-            for _ in range(abs(diff)):
-                self.send_message(direction)
-                time.sleep(0.02)
             # Update both tracked and confirmed so queued requests don't
             # re-step from a stale baseline (USB feedback may lag).
             self.mixer_state['volume'] = target
             self.mixer_state['volume_confirmed'] = target
-        logger.info("Volume set to %d (%d steps from confirmed %d)",
-                     target, abs(diff), current)
+        logger.info("Volume set to %d", target)
+
+    def _write_volume(self, target):
+        """Send absolute levels: down in one message, up in small jumps."""
+        if self.mixer_state['muted']:
+            # An absolute level sent now would be audible.
+            self._unmute_volume = target
+            return
+        level = self.mixer_state['volume_confirmed'] + self.ABSOLUTE_VOLUME_RISE
+        while level < target:
+            self.send_message([0xeb, level])
+            time.sleep(0.02)
+            level += self.ABSOLUTE_VOLUME_RISE
+        self.send_message([0xeb, target])
+
+    def _step_volume(self, target):
+        """Step from the device-confirmed volume; False if already there."""
+        diff = target - self.mixer_state['volume_confirmed']
+        direction = [0xeb, 0x80] if diff > 0 else [0xeb, 0x81]
+        for _ in range(abs(diff)):
+            self.send_message(direction)
+            time.sleep(0.02)
+        return diff != 0
 
     def set_routing(self, local=False, distribute=False, from_ml=False):
         """Set audio routing per libpc2 logic. All False = audio off."""
@@ -1124,10 +1173,14 @@ class PC2Device:
             time.sleep(0.05)
             self.set_parameters(volume)
             time.sleep(0.1)
+        if self._pl_data:
+            self._pl_data.power_on(volume)
         logger.info("Audio ON at volume %d", volume)
 
     def audio_off(self):
         """Power off: route off → power off."""
+        if self._pl_data:
+            self._pl_data.power_off()
         with self._tx_lock:
             self.set_routing(local=False, distribute=False, from_ml=False)
             time.sleep(0.05)
@@ -1190,7 +1243,52 @@ class PC2Device:
         state = dict(self.mixer_state)
         state['volume_pct'] = state['volume']  # volume is already absolute
         state['connected'] = self.connected
+        if self._pl_data:
+            state['input'] = self._pl_data.speaker_input
         return web.json_response(state)
+
+    async def _handle_mixer_input(self, request):
+        """GET /mixer/input, POST /mixer/input  {"input": "spdif"|"powerlink"}
+
+        BeoLab 5 only (volume.speaker_type).  The choice is saved as
+        volume.speaker_input, so it survives a restart."""
+        if not self._pl_data:
+            return web.json_response(
+                {'ok': False, 'error': 'volume.speaker_type is not beolab5'}, status=409)
+        if request.method == 'POST':
+            try:
+                data = await request.json()
+                self._pl_data.set_input(str(data.get('input', '')).lower())
+            except (ValueError, AttributeError) as e:
+                return web.json_response({'ok': False, 'error': str(e)}, status=400)
+            logger.info("Speaker input: %s", self._pl_data.speaker_input)
+            await self._save_speaker_input(self._pl_data.speaker_input)
+        return web.json_response({'ok': True, 'input': self._pl_data.speaker_input})
+
+    async def _save_speaker_input(self, speaker_input):
+        """Best effort: the switch has already happened if this fails."""
+        from lib.config import _SEARCH_PATHS
+        path = next((p for p in _SEARCH_PATHS if os.path.exists(p)), None)
+        if not path:
+            logger.warning("No config.json found; speaker input not persisted")
+            return
+
+        def _do_save():
+            with open(path) as f:
+                data = json.load(f)
+            volume = data.setdefault('volume', {})
+            if volume.get('speaker_input') == speaker_input:
+                return
+            volume['speaker_input'] = speaker_input
+            tmp = path + '.input.tmp'
+            with open(tmp, 'w') as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, path)
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, _do_save)
+        except Exception as e:
+            logger.warning("Speaker input persist failed (%s): %s", path, e)
 
     async def _handle_mixer_distribute(self, request):
         """POST /mixer/distribute  {"on": true/false}
@@ -1586,6 +1684,8 @@ class PC2Device:
         app.router.add_post('/mixer/power', self._handle_mixer_power)
         app.router.add_post('/mixer/mute', self._handle_mixer_mute)
         app.router.add_get('/mixer/status', self._handle_mixer_status)
+        app.router.add_get('/mixer/input', self._handle_mixer_input)
+        app.router.add_post('/mixer/input', self._handle_mixer_input)
         app.router.add_post('/mixer/distribute', self._handle_mixer_distribute)
         app.router.add_get('/mixer/tone', self._handle_mixer_tone)
         app.router.add_post('/mixer/tone', self._handle_mixer_tone)
