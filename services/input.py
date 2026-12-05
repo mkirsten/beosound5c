@@ -6,6 +6,8 @@ import tempfile
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import os
+import re
+import unicodedata
 import logging
 import aiohttp
 from aiohttp import web, ClientSession
@@ -158,9 +160,21 @@ def _run_xrandr(on: bool):
     except Exception as e:
         logger.warning("xrandr failed: %s", e)
 
+# True while a camera overlay is up that switched on a dark screen. Closing
+# the overlay (from HA or on the device) then puts the screen back to sleep
+# instead of leaving it on until auto-standby. Cleared by any other screen
+# change (see set_backlight).
+_camera_woke_screen = False
+
+
 def set_backlight(on: bool):
     """Turn backlight bit on/off."""
-    global state_byte1
+    global state_byte1, _camera_woke_screen
+
+    # Anything else setting the screen (power button, wheel wake, HA's
+    # screen_on/off/wake, ...) means it is no longer the camera overlay's to
+    # restore. show_camera re-arms the flag after its own wake.
+    _camera_woke_screen = False
 
     if on:
         state_byte1 |= 0x40
@@ -1286,7 +1300,8 @@ def get_bt_remotes() -> list:
     remotes = []
     try:
         result = subprocess.run(
-            ['bluetoothctl', 'paired-devices'],
+            # `paired-devices` was removed in BlueZ 5.65 (Bookworm ships 5.66)
+            ['bluetoothctl', 'devices', 'Paired'],
             capture_output=True, text=True, timeout=5
         )
         if not result.stdout:
@@ -1357,16 +1372,115 @@ async def _run_cmd(*args, timeout: float = 3.0) -> int:
     return proc.returncode or 0
 
 
-async def start_bt_pairing() -> dict:
-    """Start Bluetooth discoverable + scanning mode for pairing."""
+BT_PAIR_SCAN_SECS = 60       # how long to look for a remote in pairing mode
+BT_PAIR_REMOTE_NAME = 'BEORC'  # BLE name a BeoRemote One advertises
+_bt_pairing_task = None
+_bt_pairing_message = ''
+
+
+async def _bluetoothctl(*args, timeout: float = 5.0) -> str:
+    """Run one bluetoothctl command and return its stdout ('' on timeout)."""
+    proc = await asyncio.create_subprocess_exec(
+        'bluetoothctl', *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
-        await _run_cmd('bluetoothctl', 'discoverable', 'on', timeout=3)
-        await _run_cmd('bluetoothctl', 'scan', 'on', timeout=3)
-        logger.info('BT pairing mode started')
-        return {'status': 'started', 'message': 'Scanning for remotes... Press pairing button on remote.'}
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return ''
+    return out.decode(errors='replace')
+
+
+def parse_bt_devices(text: str) -> dict:
+    """`bluetoothctl devices` output -> {mac: name}."""
+    devices = {}
+    for line in text.splitlines():
+        parts = line.strip().split(' ', 2)
+        if len(parts) == 3 and parts[0] == 'Device':
+            devices[parts[1]] = parts[2]
+    return devices
+
+
+def is_pairable_remote(name: str, info: str) -> bool:
+    """A BeoRemote One that is advertising right now and isn't paired yet.
+
+    BlueZ keeps every device it has ever seen, but only reports an RSSI for
+    one heard during the current discovery — so a stale cache entry (or a
+    remote that isn't in pairing mode) is never picked.
+    """
+    if BT_PAIR_REMOTE_NAME not in name.upper():
+        return False
+    lines = [l.strip() for l in info.splitlines()]
+    if 'Paired: yes' in lines:
+        return False
+    return any(l.startswith('RSSI:') for l in lines)
+
+
+async def _bt_pairing_status(status: str, message: str):
+    global _bt_pairing_message
+    _bt_pairing_message = message
+    logger.info('BT pairing: %s', message)
+    await broadcast(json.dumps({'type': 'bt_pairing', 'status': status, 'message': message}))
+
+
+async def _find_pairable_remote() -> str | None:
+    """Scan until a BeoRemote One in pairing mode shows up; return its MAC."""
+    # Non-interactive bluetoothctl drops discovery when it exits, so keep
+    # this one alive (--timeout) for the whole scan window.
+    scan = await asyncio.create_subprocess_exec(
+        'bluetoothctl', '--timeout', str(BT_PAIR_SCAN_SECS), 'scan', 'on',
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + BT_PAIR_SCAN_SECS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(2)
+            for mac, name in parse_bt_devices(await _bluetoothctl('devices')).items():
+                if is_pairable_remote(name, await _bluetoothctl('info', mac)):
+                    return mac
+        return None
+    finally:
+        if scan.returncode is None:
+            scan.terminate()
+            await scan.wait()
+
+
+async def _run_bt_pairing():
+    try:
+        await _bluetoothctl('power', 'on')
+        await _bt_pairing_status(
+            'started', 'Searching... put the remote in pairing mode '
+                       '(LIST > Settings > Pairing > Pair)')
+        mac = await _find_pairable_remote()
+        if not mac:
+            await _bt_pairing_status(
+                'error', 'No remote found — check it shows "Open for pairing" and try again')
+            return
+        await _bt_pairing_status('progress', f'Found remote {mac}, pairing...')
+        await _bluetoothctl('--timeout', '20', 'pair', mac, timeout=25)
+        if 'Paired: yes' not in await _bluetoothctl('info', mac):
+            await _bt_pairing_status('error', 'Pairing failed — try again')
+            return
+        await _bluetoothctl('trust', mac)
+        await _bt_pairing_status('progress', 'Paired, connecting...')
+        await _bluetoothctl('--timeout', '10', 'connect', mac, timeout=15)
+        await _bt_pairing_status('completed', f'Remote paired ({mac})')
     except Exception as e:
-        logger.error('BT pairing error: %s', e)
-        return {'status': 'error', 'message': str(e)}
+        logger.exception('BT pairing error')
+        await _bt_pairing_status('error', f'Pairing error: {e}')
+
+
+async def start_bt_pairing() -> dict:
+    """Scan for a BeoRemote One in pairing mode, then pair, trust and connect it.
+
+    Runs in the background; progress goes to every UI client as `bt_pairing`
+    messages. A second request while one is running just reports progress.
+    """
+    global _bt_pairing_task
+    if _bt_pairing_task and not _bt_pairing_task.done():
+        return {'status': 'progress', 'message': _bt_pairing_message}
+    _bt_pairing_task = _background_tasks.spawn(_run_bt_pairing(), name='bt_pairing')
+    return {'status': 'started', 'message': 'Starting Bluetooth...'}
 
 
 # Live log streaming
@@ -1428,7 +1542,7 @@ _ALLOWED_SERVICES = {
     'beo-player-sonos', 'beo-player-bluesound', 'beo-player-local',
     'beo-source-cd', 'beo-source-spotify', 'beo-source-plex', 'beo-source-radio',
     'beo-source-usb', 'beo-source-news', 'beo-source-tidal', 'beo-source-apple-music',
-    'beo-source-jellyfin', 'beo-source-airplay',
+    'beo-source-jellyfin', 'beo-source-airplay', 'beo-airplay-out',
     'beo-librespot', 'beo-shairport', 'beo-health', 'beo-beo6',
 }
 
@@ -1643,6 +1757,21 @@ async def _forward_to_router(event_type: str, data: dict):
 
 MAX_OVERLAY_CAMERAS = 2
 
+# Id of the latest show_camera overlay. The UI echoes it back in
+# camera_closed, so a close only restores the screen for that overlay and not
+# for one opened on the device (Security view GO), which carries no id.
+_camera_overlay_id = 0
+
+
+def _camera_overlay_closed():
+    """Restore the screen state from before show_camera turned it on."""
+    global _camera_woke_screen
+    if _camera_woke_screen:
+        _camera_woke_screen = False
+        logger.info('Camera overlay had woken the screen - turning it off again')
+        set_backlight(False)
+
+
 
 def normalize_show_camera_cameras(params: dict) -> list:
     """Normalize show_camera params into a [{'title','entity'}] list.
@@ -1695,6 +1824,7 @@ async def process_command(data: dict) -> dict:
 
     Returns a result dict with 'status' and other fields.
     """
+    global _camera_woke_screen, _camera_overlay_id
     command = data.get('command', '')
     params = data.get('params', {})
 
@@ -1778,8 +1908,13 @@ async def process_command(data: dict) -> dict:
         else:
             # No cameras named — the overlay falls back to config.json.
             logger.info('Showing camera overlay: cameras from config')
+        woke = not is_backlight_on()
         set_backlight(True)
-        payload = {'action': 'show', 'actions': params.get('actions', {})}
+        # After set_backlight, which clears the flag on any screen change.
+        _camera_woke_screen = woke
+        _camera_overlay_id += 1
+        payload = {'action': 'show', 'actions': params.get('actions', {}),
+                   'overlay_id': _camera_overlay_id}
         if cameras:
             payload['cameras'] = cameras
         await _forward_to_router('camera_overlay', payload)
@@ -1789,7 +1924,16 @@ async def process_command(data: dict) -> dict:
     elif command == 'dismiss_camera':
         logger.info('Dismissing camera overlay')
         await _forward_to_router('camera_overlay', {'action': 'hide'})
+        _camera_overlay_closed()
         return {'status': 'ok', 'command': 'dismiss_camera'}
+
+    elif command == 'camera_closed':
+        # Sent by the UI when the overlay closes on the device itself
+        # (GO or auto-timeout); the overlay is already hidden there. Only
+        # the overlay show_camera opened last may restore the screen.
+        if params.get('overlay_id') == _camera_overlay_id:
+            _camera_overlay_closed()
+        return {'status': 'ok', 'command': 'camera_closed'}
 
     elif command == 'add_menu_item':
         preset = params.get('preset')
@@ -1940,6 +2084,54 @@ async def handle_forward(request):
         response.headers['Access-Control-Allow-Origin'] = '*'
         return response
 
+# Own logos per media_player source, e.g. web/assets/sources/kpn-tv.png for
+# source "KPN TV". A TV (LG webOS, Samsung, ...) reports the HDMI input or
+# app as `source` with no artwork, or only a small app icon; a logo here
+# takes precedence.
+SOURCE_LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               '..', 'web', 'assets', 'sources')
+SOURCE_LOGO_EXTS = ('png', 'svg', 'jpg', 'webp')
+
+
+def source_logo_slug(name: str) -> str:
+    """'Pathé Thuis' -> 'pathe-thuis'."""
+    ascii_name = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode()
+    return re.sub(r'[^a-z0-9]+', '-', ascii_name.lower()).strip('-')
+
+
+def find_source_logo(source: str, logo_dir: str = None):
+    """URL path of the logo for a media_player source, or None."""
+    slug = source_logo_slug(source or '')
+    if not slug:
+        return None
+    logo_dir = logo_dir or SOURCE_LOGO_DIR
+    for ext in SOURCE_LOGO_EXTS:
+        if os.path.isfile(os.path.join(logo_dir, f'{slug}.{ext}')):
+            return f'/assets/sources/{slug}.{ext}'
+    return None
+
+
+def showing_from_state(data: dict, ha_url: str, logo_dir: str = None) -> dict:
+    """Turn an HA media_player state into the SHOWING view's payload."""
+    attrs = data.get('attributes', {})
+    source = attrs.get('source') or ''
+    result = {
+        'title': attrs.get('media_title', '—'),
+        # Apple TV reports app_name; TVs usually only report source.
+        'app_name': attrs.get('app_name') or source or '—',
+        'friendly_name': attrs.get('friendly_name', '—'),
+        'artwork': attrs.get('entity_picture', ''),
+        'state': data.get('state', 'unknown')
+    }
+    # Prepend HA URL to artwork if relative
+    if result['artwork'] and not result['artwork'].startswith('http'):
+        result['artwork'] = f'{ha_url}{result["artwork"]}'
+    logo = find_source_logo(source, logo_dir)
+    if logo:
+        result['artwork'] = logo
+    return result
+
+
 async def handle_appletv(request):
     """Fetch Apple TV media info from Home Assistant."""
     # Handle CORS preflight
@@ -1964,18 +2156,7 @@ async def handle_appletv(request):
         async with session.get(f'{ha_url}/api/states/{entity_id}', headers=headers) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    # Transform for frontend
-                    result = {
-                        'title': data.get('attributes', {}).get('media_title', '—'),
-                        'app_name': data.get('attributes', {}).get('app_name', '—'),
-                        'friendly_name': data.get('attributes', {}).get('friendly_name', '—'),
-                        'artwork': data.get('attributes', {}).get('entity_picture', ''),
-                        'state': data.get('state', 'unknown')
-                    }
-                    # Prepend HA URL to artwork if relative
-                    if result['artwork'] and not result['artwork'].startswith('http'):
-                        result['artwork'] = f'{ha_url}{result["artwork"]}'
-                    response = web.json_response(result)
+                    response = web.json_response(showing_from_state(data, ha_url))
                 else:
                     response = web.json_response({'error': 'Failed to fetch', 'title': '—', 'app_name': '—', 'friendly_name': '—', 'artwork': '', 'state': 'unavailable'}, status=resp.status)
                 response.headers['Access-Control-Allow-Origin'] = '*'
@@ -2040,6 +2221,83 @@ async def handle_people(request):
         response = web.json_response({'error': str(e)})
         response.headers['Access-Control-Allow-Origin'] = '*'
         return response
+
+async def handle_ha_panel(request):
+    """Resolve the entities listed in home_assistant.panel for the HOME view.
+
+    One bulk /api/states call rather than one request per entity: a house
+    typically exposes a few thousand entities, and a handful of sequential
+    round trips across the network costs more than fetching once and
+    filtering here.
+
+    Entities are returned in the order they are configured — the view renders
+    them as listed, not in whatever order Home Assistant answers.
+    """
+    if request.method == 'OPTIONS':
+        return web.Response(headers={
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+        })
+
+    panel = cfg("home_assistant", "panel", default=[]) or []
+    ha_url = cfg("home_assistant", "url", default="http://homeassistant.local:8123")
+    ha_token = os.getenv('HA_TOKEN', '')
+
+    # Nothing configured, or HA was never set up: answer without probing,
+    # so the view can say which and the log stays quiet.
+    if not panel:
+        response = web.json_response([])
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        return response
+    if not ha_token:
+        response = web.json_response({'error': 'no_token'}, status=503)
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        return response
+
+    wanted = {}
+    for item in panel:
+        if isinstance(item, str):
+            wanted.setdefault(item, {})
+        elif isinstance(item, dict) and item.get('entity'):
+            wanted.setdefault(item['entity'], item)
+
+    try:
+        session = await get_http_session()
+        headers = {'Authorization': f'Bearer {ha_token}'}
+        async with session.get(f'{ha_url}/api/states', headers=headers) as resp:
+            if resp.status != 200:
+                response = web.json_response(
+                    {'error': f'Home Assistant returned {resp.status}'},
+                    status=resp.status)
+                response.headers['Access-Control-Allow-Origin'] = '*'
+                return response
+            all_states = await resp.json()
+    except Exception as e:
+        logger.error('HA panel error: %s', e)
+        response = web.json_response({'error': str(e)}, status=502)
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        return response
+
+    by_id = {e.get('entity_id'): e for e in all_states}
+    result = []
+    for entity_id, conf in wanted.items():
+        entity = by_id.get(entity_id)
+        attrs = (entity or {}).get('attributes', {})
+        # A missing entity is reported rather than dropped: a silently short
+        # list hides a typo in the config, which is the likeliest cause.
+        result.append({
+            'entity_id': entity_id,
+            'label': conf.get('label') or attrs.get('friendly_name') or entity_id,
+            'state': entity.get('state', 'unknown') if entity else 'unavailable',
+            'unit': attrs.get('unit_of_measurement', ''),
+            'icon': conf.get('icon', ''),
+            'available': entity is not None,
+        })
+
+    response = web.json_response(result)
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    return response
 
 async def handle_bt_remotes(request):
     """Get paired Bluetooth remotes."""
@@ -2391,6 +2649,8 @@ async def main():
     app.router.add_options('/appletv', handle_appletv)  # CORS preflight
     app.router.add_get('/people', handle_people)
     app.router.add_options('/people', handle_people)  # CORS preflight
+    app.router.add_get('/ha/panel', handle_ha_panel)
+    app.router.add_options('/ha/panel', handle_ha_panel)  # CORS preflight
     app.router.add_get('/health', handle_health)
     app.router.add_get('/info', handle_info)
     app.router.add_get('/led', handle_led)
