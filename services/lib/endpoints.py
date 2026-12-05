@@ -31,6 +31,7 @@ SPOTIFY_PORT = 8771  # beo-source-spotify (also canvas endpoint)
 AIRPLAY_PORT = 8782  # beo-source-airplay (also cover-art endpoint)
 RADIO_PORT = 8779    # beo-source-radio
 AIRPLAY_OUT_PORT = 8780  # beo-airplay-out (mirror to AirPlay receivers)
+CAST_PORT = 8784     # beo-cast (screen mirroring to a Cast receiver)
 
 _BASE = "http://localhost"
 
