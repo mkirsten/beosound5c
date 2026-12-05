@@ -140,19 +140,25 @@ def fake_pw(tmp_path, monkeypatch):
     script("pw-loopback", f'echo $$ >> {tmp_path}/loopback.pids\nexec sleep 60\n')
     script("pw-record", "exec sleep 60\n")
     script("pw-dump", f"cat <<'X'\n{json.dumps([_node(NODE)])}\nX\n")
+    # with_death_signal() wraps commands in setpriv where it exists (Linux,
+    # CI) and not elsewhere (macOS). Use the wrapped form everywhere, so the
+    # tests take the same path on every machine.
+    script("setpriv", 'shift 2\nexec "$@"\n')
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:{os.environ['PATH']}")
     monkeypatch.setattr(mod, "START_CHECK", 0.2)
     monkeypatch.setattr(mod, "STOP_REGISTER_DELAY", 0.2)
 
     # The pw-loopback pids, as the service starts them. Not read back from
     # loopback.pids: the script may not have written it yet when the test
-    # looks (flaky under load). `exec sleep` keeps the script's own pid.
+    # looks (flaky under load). setpriv and `exec sleep` both exec, so the
+    # process keeps one pid throughout. pw-loopback comes after setpriv's
+    # options, so look for it anywhere in the command, not just first.
     started = []
     real_exec = asyncio.create_subprocess_exec
 
     async def spy_exec(*args, **kwargs):
         proc = await real_exec(*args, **kwargs)
-        if args and args[0] == "pw-loopback":
+        if "pw-loopback" in args:
             started.append(proc.pid)
         return proc
     monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", spy_exec)
