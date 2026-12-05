@@ -114,7 +114,7 @@ class MenuManager {
             // Load source view scripts on demand
             for (const item of data.items) {
                 if (item.dynamic && item.preset && !window.SourcePresets?.[item.preset]) {
-                    await this.loadSourceScript(item.preset);
+                    await this.loadSourceScript(item.preset, item.script);
                 }
             }
 
@@ -142,7 +142,7 @@ class MenuManager {
                 // Dynamic sources: always register view from preset (even if menu item already exists)
                 else if (item.dynamic && item.preset) {
                     if (!window.SourcePresets?.[item.preset]) {
-                        await this.loadSourceScript(item.preset);
+                        await this.loadSourceScript(item.preset, item.script);
                     }
                     const preset = window.SourcePresets?.[item.preset];
                     if (preset) {
@@ -253,8 +253,10 @@ class MenuManager {
 
     /**
      * Dynamically load a source's view script (web/sources/{preset}/view.js).
+     * Sources of the same kind can share one: scriptName names its folder, and
+     * the script reads the preset from its own data-preset.
      */
-    loadSourceScript(preset) {
+    loadSourceScript(preset, scriptName) {
         return new Promise(resolve => {
             const existing = document.head.querySelector(`script[data-preset="${preset}"]`);
             if (existing) existing.remove();
@@ -266,7 +268,7 @@ class MenuManager {
             // against freshly deployed core JS. Unset on a device, where
             // beo-http sends no-store anyway.
             const v = window.BEO_ASSET_V ? `?v=${window.BEO_ASSET_V}` : '';
-            script.src = `sources/${preset}/view.js${v}`;
+            script.src = `sources/${scriptName || preset}/view.js${v}`;
             script.dataset.preset = preset;
             script.onload = () => {
                 console.log(`[MENU] Loaded source script: ${preset}`);

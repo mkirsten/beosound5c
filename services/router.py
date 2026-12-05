@@ -339,7 +339,7 @@ class EventRouter:
                         if resp.status == 200:
                             data = await resp.json()
                             if data.get("resynced"):
-                                resynced.append(source_id)
+                                resynced.extend(data.get("source_ids") or [source_id])
                                 logger.info("Probed %s (port %d) — re-registered", source_id, port)
                             else:
                                 logger.debug("Probed %s (port %d) — nothing to resync", source_id, port)
@@ -1066,7 +1066,7 @@ async def handle_source(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid state"}, status=400)
 
     fields = {}
-    for key in ("name", "command_url", "menu_preset", "handles", "navigate",
+    for key in ("name", "command_url", "menu_preset", "menu_script", "handles", "navigate",
                 "player", "auto_power", "action_ts", "manages_queue"):
         if key in data:
             fields[key] = data[key]
