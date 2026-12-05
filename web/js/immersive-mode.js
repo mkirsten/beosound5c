@@ -132,13 +132,22 @@
         const a = artwork.getBoundingClientRect(), c = container.getBoundingClientRect();
         if (!a.width) return;
         artwork._settledTransform = artwork.style.transform;
+        // A rect is in screen pixels and a CSS length is in the interface's
+        // own, and js/ui-scale.js is what makes those differ: on a 16:9
+        // receiver, where it fits the 1024x768 composition at 0.70, writing
+        // the rect straight back shrank the artwork to 70% the instant it
+        // settled. Snap to whole pixels in screen space, which is where the
+        // grid is, then convert. On the device the scale is 1 throughout.
+        const s = container.offsetWidth ? c.width / container.offsetWidth : 1;
         // No inline transform or transition, not even "none": hardware-input.js
         // puts anything that mentions them on a graphics layer of its own.
         container.classList.add('immersive-settled');
         Object.assign(artwork.style, {
             transform: '', position: 'absolute', margin: '0',
-            left: `${Math.round(a.left) - c.left}px`, top: `${Math.round(a.top) - c.top}px`,
-            width: `${Math.round(a.width)}px`, height: `${Math.round(a.height)}px`,
+            left: `${(Math.round(a.left) - Math.round(c.left)) / s}px`,
+            top: `${(Math.round(a.top) - Math.round(c.top)) / s}px`,
+            width: `${Math.round(a.width) / s}px`,
+            height: `${Math.round(a.height) / s}px`,
         });
     }
 
