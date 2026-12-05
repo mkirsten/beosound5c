@@ -471,6 +471,13 @@
     }
 
     // Expose for debugging / external coordination
+    // The mirror is a snapshot of the immersive overlay taken when the
+    // panel appears, so it has to be told when the text under it moved on
+    // — the elapsed-time row ticking, most of the time.
+    document.addEventListener('bs5c:now-playing-text', function () {
+        if (active) syncTextMirror();
+    });
+
     window.CanvasPanel = {
         show: show, hide: hide,
         get active()         { return active; },

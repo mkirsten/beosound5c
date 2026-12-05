@@ -78,6 +78,7 @@ class MenuManager {
                             <div id="media-title" class="media-view-title">—</div>
                             <div id="media-artist" class="media-view-artist">—</div>
                             <div id="media-album" class="media-view-album">—</div>
+                            <div id="media-time" class="media-view-time"></div>
                         </div>
                     </div>`
             },
@@ -154,7 +155,9 @@ class MenuManager {
                     }
                 } else {
                     const existing = this.menuItems.find(m => m.path === path);
-                    newItems.push(existing || { title: item.title, path });
+                    // Keep the existing entry (it may carry extra fields) but take the
+                    // title from the router, so a renamed item shows its new name.
+                    newItems.push(existing ? { ...existing, title: item.title } : { title: item.title, path });
                 }
             }
             this.menuItems = newItems;
