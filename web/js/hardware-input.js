@@ -75,10 +75,10 @@ function updateTransitionStyles() {
             [id*="cursor"],
             .top-wheel-pointer,
             g[transform],
-            [style*="transform"]:not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
+            [style*="transform"]:not(.media-view-artwork):not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
             [transform],
-            *[style*="transition"]:not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
-            *[style*="rotate"]:not(.playing-flipper):not(.playing-face):not(.cd-arc-item),
+            *[style*="transition"]:not(.media-view-artwork):not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
+            *[style*="rotate"]:not(.media-view-artwork):not(.playing-flipper):not(.playing-face):not(.cd-arc-item),
             path, line, polygon {
                 transition: none !important;
                 animation: none !important;

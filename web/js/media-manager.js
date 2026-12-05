@@ -20,6 +20,13 @@ function crossfadeText(el, newText) {
     if (!el) return;
     if (el.textContent === newText) return;
     clearTimeout(el._crossfadeTimer);
+    // Nothing shown yet (the view just opened): there is nothing to fade from.
+    if (!el.textContent || el.textContent === '—') {
+        el.textContent = newText;
+        el.style.removeProperty('opacity');
+        document.dispatchEvent(new CustomEvent('bs5c:media-text-updated'));
+        return;
+    }
     el.style.opacity = '0';
     el._crossfadeTimer = setTimeout(() => {
         el.textContent = newText;
@@ -166,6 +173,12 @@ class MediaManager {
         };
 
         this._syncPlaybackStateClasses(prevState, this.mediaInfo);
+
+        // Load the artwork now, whatever view is open, so PLAYING has it ready.
+        const artwork = this.mediaInfo.artwork;
+        if (artwork && !artwork.startsWith('data:')) {
+            window.ArtworkManager?.preloadImage(artwork).catch(() => {});
+        }
 
         document.dispatchEvent(new CustomEvent('bs5c:media-update', {
             detail: { data: this.mediaInfo, reason }

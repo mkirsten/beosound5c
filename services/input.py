@@ -1542,7 +1542,8 @@ _ALLOWED_SERVICES = {
     'beo-player-sonos', 'beo-player-bluesound', 'beo-player-local',
     'beo-source-cd', 'beo-source-spotify', 'beo-source-plex', 'beo-source-radio',
     'beo-source-usb', 'beo-source-news', 'beo-source-tidal', 'beo-source-apple-music',
-    'beo-source-jellyfin', 'beo-source-airplay', 'beo-source-inputs',
+    'beo-source-jellyfin', 'beo-source-airplay', 'beo-airplay-out',
+    'beo-source-inputs',
     'beo-librespot', 'beo-shairport', 'beo-health', 'beo-beo6',
 }
 

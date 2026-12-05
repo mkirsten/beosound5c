@@ -259,12 +259,16 @@ class ArcList {
                         this.savedParentIndex = parentInfo.savedParentIndex || 0;
                         this.viewMode = 'child';
                         
-                        // Load children and set position
-                        this.loadParentChildrenFromRestore(childIndex);
-                        
-                        // Also create the breadcrumb element after a delay to ensure DOM is ready
+                        // Its children, as opening it shows them, where they were
+                        this.loadParentChildren();
+                        this.currentIndex = Math.max(0, Math.min(this.items.length - 1, childIndex));
+                        this.targetIndex = this.currentIndex;
+
+                        // Its card on the left, once the DOM is ready
                         setTimeout(() => {
-                            this.createBreadcrumbFromRestore();
+                            if (this.viewMode !== 'child' || this.container.querySelector('.arc-item.breadcrumb')) return;
+                            this.createBreadcrumbElement();
+                            this.updateCounter();
                         }, 100);
                         
                         console.log('Restored child view:', parent.name, 'position:', childIndex);
@@ -286,80 +290,6 @@ class ArcList {
         }
     }
 
-    /**
-     * Load playlist songs when restoring from saved state
-     */
-    loadParentChildrenFromRestore(childIndex) {
-        if (!this.selectedParent || !this.selectedParent[this.config.parentKey]) {
-            console.error('No children found for parent during restore');
-            return;
-        }
-        
-        // Convert children to items format
-        const children = this.selectedParent[this.config.parentKey];
-        if (this.config.childNameMapper) {
-            this.items = children.map((child, index) => this.config.childNameMapper(child, index, children));
-        } else {
-            this.items = children.map(child => ({
-                id: child.id,
-                name: child.name || child.title || 'Unnamed Item',
-                image: child.image || 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSIjMzMzMzMzIi8+Cjx0ZXh0IHg9IjMyIiB5PSI0MCIgZm9udC1mYW1pbHk9IkFyaWFsLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjI0IiBmaWxsPSIjZmZmZmZmIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj7imqo8L3RleHQ+Cjwvc3ZnPgo='
-            }));
-        }
-        
-        // Set position
-        this.currentIndex = Math.max(0, Math.min(this.items.length - 1, childIndex));
-        this.targetIndex = this.currentIndex;
-        
-        // Update display
-        this.totalItemsDisplay.textContent = this.items.length;
-        console.log('Loaded', this.items.length, 'children for restore');
-    }
-    
-    /**
-     * Create breadcrumb element when restoring from saved child view
-     */
-    createBreadcrumbFromRestore() {
-        if (!this.selectedParent || this.viewMode !== 'child') return;
-        
-        // Check if breadcrumb already exists
-        if (document.querySelector('.arc-item.breadcrumb')) return;
-        
-        // Create breadcrumb element
-        const breadcrumb = document.createElement('div');
-        breadcrumb.className = 'arc-item breadcrumb';
-        breadcrumb.dataset.animatedParent = 'true';
-        
-        // Position at the left - adjusted for fixed-width layout
-        const BREADCRUMB_ABSOLUTE_X = -320; // Positioned left but not too far
-        breadcrumb.style.transform = `translate(${BREADCRUMB_ABSOLUTE_X}px, 0px) scale(1)`;
-        breadcrumb.style.position = 'absolute';
-        breadcrumb.style.top = '50%';
-        breadcrumb.style.left = '50%';
-        breadcrumb.style.marginLeft = '-140px'; // Half of 280px width
-        breadcrumb.style.marginTop = '-64px';
-        breadcrumb.style.opacity = '1'; // Full opacity
-        breadcrumb.style.zIndex = '10';
-        breadcrumb.style.pointerEvents = 'auto';
-        
-        // Add content
-        const nameEl = document.createElement('div');
-        nameEl.className = 'item-name';
-        nameEl.textContent = this.selectedParent.name;
-        
-        const imgContainer = document.createElement('div');
-        imgContainer.className = 'item-image-container';
-        
-        const imgEl = this.createImageElement(this.selectedParent);
-
-        imgContainer.appendChild(imgEl);
-        breadcrumb.appendChild(nameEl);
-        breadcrumb.appendChild(imgContainer);
-        
-        this.container.appendChild(breadcrumb);
-        
-        console.log('Created breadcrumb from restore for:', this.selectedParent.name);
-    }
 
     /**
      * Set up keyboard event listeners and auto-snap functionality
@@ -1953,7 +1883,10 @@ class ArcList {
         
         // Restore parent data and view
         this.restoreParentView();
-        
+
+        // Or the shade over the list stays, and the list is dim from then on
+        document.getElementById('hierarchy-background')?.classList.remove('active');
+
         // Simple delay then render
         await this.delay(300);
         this.render();

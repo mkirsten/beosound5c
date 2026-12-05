@@ -300,6 +300,11 @@ body.playback-paused #now-playing .media-view-artwork img {
   transition: opacity 0.3s ease;
 }
 
+/* Artwork at rest, or on its way back from there (immersive-mode.js) */
+#now-playing.immersive-settled .media-view-artwork {
+  transition: none !important;
+}
+
 /* Immersive info overlay (created by immersive-mode.js) */
 .immersive-info {
   position: absolute;

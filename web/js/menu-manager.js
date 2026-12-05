@@ -387,7 +387,8 @@ class MenuManager {
         iframe = document.getElementById(preloadId);
         if (iframe) {
             iframe.style.cssText = 'width: 100%; height: 100%; border: none; border-radius: 8px; box-shadow: 0 5px 15px rgba(0,0,0,0.3);';
-            container.appendChild(iframe);
+            if (window.moveIframe) window.moveIframe(iframe, container);
+            else container.appendChild(iframe);
             console.log(`[PRELOAD] Attached ${preloadId} to ${containerId}`);
         } else if (iframeSrc) {
             iframe = document.createElement('iframe');
