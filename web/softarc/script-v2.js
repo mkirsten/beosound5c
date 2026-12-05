@@ -1446,3 +1446,11 @@ class ArcList {
 }
 
 // No automatic initialization — each HTML page controls its own setup
+
+if (typeof module !== 'undefined' && module.exports) {
+    // Node.js environment (unit tests)
+    module.exports = { ArcList };
+} else {
+    // Browser environment
+    window.ArcList = ArcList;
+}

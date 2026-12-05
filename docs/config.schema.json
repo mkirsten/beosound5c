@@ -103,6 +103,26 @@
           "format": "uri",
           "description": "HA webhook endpoint for button/event forwarding (used when transport.mode is 'webhook' or 'both').",
           "default": "http://homeassistant.local:8123/api/webhook/beosound5c"
+        },
+        "panel": {
+          "type": "array",
+          "description": "Entities shown in the HOME view, in this order. Read-only readouts. Requires HA_TOKEN in secrets.env; no Home Assistant configuration changes are needed. See docs/home-assistant.md.",
+          "items": {
+            "oneOf": [
+              { "type": "string", "description": "Entity id; the label comes from the entity's friendly_name." },
+              {
+                "type": "object",
+                "required": ["entity"],
+                "properties": {
+                  "entity": { "type": "string", "description": "Home Assistant entity id.", "examples": ["sensor.outdoor_temperature"] },
+                  "label": { "type": "string", "description": "Override the entity's friendly_name." },
+                  "icon": { "type": "string", "description": "Phosphor icon name, e.g. \"thermometer-simple\". Defaults to one picked from the entity domain." }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "default": []
         }
       },
       "additionalProperties": false
@@ -199,6 +219,20 @@
       "additionalProperties": false
     },
 
+    "airplay_output": {
+      "type": "object",
+      "description": "Mirror the BeoSound's audio to AirPlay receivers on the network, in parallel with the normal output. See docs/airplay-output.md.",
+      "properties": {
+        "speakers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Friendly names of AirPlay receivers to mirror to, e.g. [\"Marantz\"]. Matched against the receiver's advertised name, so a changed IP address does not break the mapping. Leave empty (or omit the section) to run no mirrors.",
+          "default": []
+        },
+        "follow_volume": {
+          "type": "boolean",
+          "description": "Track the BeoSound's own volume on the mirrored streams. Turn off to let each receiver keep an independent level.",
+          "default": true
     "airplay": {
       "type": "object",
       "description": "AirPlay 2 source (shairport-sync metadata bridge). Requires player.type \"local\" and AIRPLAY in the menu; see docs/airplay.md.",

@@ -75,10 +75,10 @@ function updateTransitionStyles() {
             [id*="cursor"],
             .top-wheel-pointer,
             g[transform],
-            [style*="transform"]:not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
+            [style*="transform"]:not(.media-view-artwork):not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
             [transform],
-            *[style*="transition"]:not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
-            *[style*="rotate"]:not(.playing-flipper):not(.playing-face):not(.cd-arc-item),
+            *[style*="transition"]:not(.media-view-artwork):not(.playing-flipper):not(.playing-face):not(.cd-arc-item):not(.cd-track-transition),
+            *[style*="rotate"]:not(.media-view-artwork):not(.playing-flipper):not(.playing-face):not(.cd-arc-item),
             path, line, polygon {
                 transition: none !important;
                 animation: none !important;
@@ -192,6 +192,9 @@ function routeNavToView(page, data, uiStore) {
         window.IframeMessenger.sendNavEvent(page, data);
         return true;
     }
+
+    // Webpage that handles input itself (window.beoHandlesInput = true)
+    if (window.IframeMessenger?.sendToWebpage('nav', { data })) return true;
 
     // Webpage iframe — scroll the page, never move the laser
     const webpageIframe = document.querySelector('#contentArea .webpage-iframe');
@@ -455,6 +458,9 @@ function routeButtonToView(page, button, uiStore) {
         window.CameraOverlayManager.show();
         return true;
     }
+
+    // Webpage that handles input itself (window.beoHandlesInput = true)
+    if (window.IframeMessenger?.sendToWebpage('button', { button })) return true;
 
     // Webpage views: buttons fall through to HA webhook (gate/lock, etc.)
     return false;

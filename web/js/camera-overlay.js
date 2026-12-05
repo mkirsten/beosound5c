@@ -16,8 +16,8 @@ const CameraOverlayManager = {
         autoTimeoutMs: 30000,  // 30 seconds auto-dismiss
         fadeTransitionMs: 300,
         refreshIntervalMs: 1000,  // Refresh snapshots every 1 second
-        cameraStreamUrl: 'http://localhost:8767/camera/stream',
-        cameraSnapshotUrl: 'http://localhost:8767/camera/snapshot'
+        cameraStreamUrl: `${AppConfig.inputServiceUrl}/camera/stream`,
+        cameraSnapshotUrl: `${AppConfig.inputServiceUrl}/camera/snapshot`
     },
 
     // Cameras come from config.json ("cameras"). No invented fallback: a
@@ -309,12 +309,30 @@ const CameraOverlayManager = {
         // Left/right send webhook but keep overlay open
         if (button === 'go' || button === 'timeout') {
             this.hide();
+            this.notifyClosed();
         } else {
             // Send webhook for left/right buttons (keep overlay open)
             this.sendWebhook(button);
         }
 
         return true;
+    },
+
+    // Tell beo-input the overlay closed on the device, so it can put the
+    // screen back to sleep if show_camera was what woke it.
+    // Only overlays opened by show_camera carry an overlay_id; one opened on
+    // the device (Security view) didn't wake the screen, so it says nothing.
+    notifyClosed() {
+        const overlayId = this.currentData?.overlay_id;
+        if (overlayId === undefined) return;
+        fetch(AppConfig.inputCommandUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ command: 'camera_closed',
+                                   params: { overlay_id: overlayId } })
+        }).catch(error => {
+            console.log(`[CAMERA] camera_closed notify failed: ${error.message}`);
+        });
     },
 
     sendWebhook(button) {
