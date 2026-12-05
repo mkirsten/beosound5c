@@ -143,7 +143,20 @@ def fake_pw(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{tmp_path}/bin:{os.environ['PATH']}")
     monkeypatch.setattr(mod, "START_CHECK", 0.2)
     monkeypatch.setattr(mod, "STOP_REGISTER_DELAY", 0.2)
-    script.pids = lambda: [int(x) for x in (tmp_path / "loopback.pids").read_text().split()]
+
+    # The pw-loopback pids, as the service starts them. Not read back from
+    # loopback.pids: the script may not have written it yet when the test
+    # looks (flaky under load). `exec sleep` keeps the script's own pid.
+    started = []
+    real_exec = asyncio.create_subprocess_exec
+
+    async def spy_exec(*args, **kwargs):
+        proc = await real_exec(*args, **kwargs)
+        if args and args[0] == "pw-loopback":
+            started.append(proc.pid)
+        return proc
+    monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", spy_exec)
+    script.pids = lambda: list(started)
     return script
 
 

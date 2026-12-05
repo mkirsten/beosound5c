@@ -55,6 +55,33 @@ def fetch_recent_albums(server, max_results=50):
     return albums
 
 
+def direct_stream_url(track, server):
+    """Direct-play URL for the track's original file (.../library/parts/...).
+
+    Not track.getStreamURL(): that returns a universal-transcode HLS
+    playlist (start.m3u8), which Sonos rejects with UPnP Error 800.
+    The plain file URL plays on Sonos, mpv and BluOS alike.
+    """
+    try:
+        return server.url(track.media[0].parts[0].key, includeToken=True)
+    except (IndexError, AttributeError, TypeError):
+        return None
+
+
+def cache_has_stale_urls(cache, auth_token):
+    """True if any cached stream URL can't be played any more.
+
+    Stream URLs embed X-Plex-Token: after the token rotates they return
+    401 and mpv exits at once. Caches from <=v0.12.0 also hold HLS
+    transcode URLs that Sonos rejects. Either way the cache must go.
+    """
+    return any(
+        url and (auth_token not in url or '/transcode/universal/' in url)
+        for playlist in cache.values()
+        for url in (t.get('url', '') for t in playlist.get('tracks', []))
+    )
+
+
 def fetch_playlist_tracks(playlist, server):
     """Fetch all tracks for a playlist."""
     tracks = []
@@ -68,10 +95,7 @@ def fetch_playlist_tracks(playlist, server):
             if track.thumbUrl:
                 image = track.thumbUrl
 
-            try:
-                stream_url = track.getStreamURL()
-            except Exception:
-                stream_url = None
+            stream_url = direct_stream_url(track, server)
 
             tracks.append({
                 'name': name,
@@ -101,10 +125,7 @@ def fetch_album_tracks(album, server):
             elif album.thumbUrl:
                 image = album.thumbUrl
 
-            try:
-                stream_url = track.getStreamURL()
-            except Exception:
-                stream_url = None
+            stream_url = direct_stream_url(track, server)
 
             tracks.append({
                 'name': name,
@@ -183,21 +204,9 @@ def main():
                     'tracks': cp.get('tracks', []),
                 }
             log(f"Loaded cache with {len(cache)} playlists")
-            # Stream URLs embed X-Plex-Token; if the token has rotated the
-            # cached URLs return 401 and mpv exits immediately. Drop the
-            # cache when the first URL we find no longer carries the
-            # current token, forcing a full refresh.
-            cur_tok = tokens['auth_token']
-            for _pc in cache.values():
-                for _tr in _pc.get('tracks', []):
-                    _u = _tr.get('url', '')
-                    if _u and cur_tok not in _u:
-                        log("Auth token changed - invalidating cache for full refresh")
-                        cache = {}
-                        break
-                else:
-                    continue
-                break
+            if cache_has_stale_urls(cache, tokens['auth_token']):
+                log("Stale stream URLs (token or format) - invalidating cache for full refresh")
+                cache = {}
         except Exception as e:
             log(f"Could not load cache: {e}")
 

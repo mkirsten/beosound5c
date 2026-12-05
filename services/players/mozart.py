@@ -157,6 +157,7 @@ class MozartPlayer(PlayerBase):
         self._current_playback_state = None
         self._peers = {}                  # ip -> {name, jid}
         self._speakers_registered = False
+        self._art_url_tried = ""   # artwork URL last fetched (or attempted)
         self._is_follower = False         # we've joined someone's experience
         self._leader_name = ""
         self._last_state: dict = {}       # last full PlaybackState (poll or ws seed)
@@ -340,13 +341,21 @@ class MozartPlayer(PlayerBase):
         logger.info("Retargeted Mozart to %s (%s)", name or "?", ip)
 
     async def _register_speakers_when_found(self):
-        for _ in range(10):
+        """Register SPEAKERS once the Core reports Beolink peers.
+
+        Keeps looking until it succeeds. It used to stop after 10 tries
+        (~2.5 min), and after a single failed router call, so a Core that
+        woke up later than the Pi (shared power, network standby) left
+        SPEAKERS out of the menu until the next restart."""
+        attempt = 0
+        while not self._speakers_registered:
             self._peers = await self._refresh_peers()
-            if self._peers and not self._speakers_registered:
-                if await self.register_speakers_source("available"):
-                    self._speakers_registered = True
+            if self._peers and await self.register_speakers_source("available"):
+                self._speakers_registered = True
+                logger.info("SPEAKERS registered (%d Beolink peer(s))", len(self._peers))
                 return
-            await asyncio.sleep(15)
+            attempt += 1
+            await asyncio.sleep(15 if attempt < 10 else 60)
 
     # ── PlayerBase hooks ──
 
@@ -466,11 +475,18 @@ class MozartPlayer(PlayerBase):
         else:
             self._leader_name = ""
 
+        external = self.seconds_since_command() > USER_ACTION_HORIZON
+        overridden = False
         if st == "playing" and prev in ("paused", "stopped", None):
+            # As in SonosPlayer._on_playback_started: clear the active source
+            # first, awaited and with push_idle=False. Spawned with the
+            # default push_idle, the router's idle broadcast could land after
+            # the track below and blank the screen (no title, no artwork).
+            if external:
+                await self.notify_router_playback_override(force=True,
+                                                           push_idle=False)
+                overridden = True
             self._spawn(self.trigger_wake(), name="trigger_wake")
-            if self.seconds_since_command() > USER_ACTION_HORIZON:
-                self._spawn(self.notify_router_playback_override(force=True),
-                            name="playback_override")
         elif st == "stopped" and prev == "playing":
             if self.seconds_since_command() > USER_ACTION_HORIZON:
                 self._spawn(self.notify_router_playback_override(force=True),
@@ -481,9 +497,24 @@ class MozartPlayer(PlayerBase):
         title, artist, album = fields["title"], fields["artist"], fields["album"]
         track_id = f"{title}|{artist}|{album}"
 
-        if track_id != self._current_track_id:
+        art_url = fields["art_url"]
+        # Artwork can arrive in a later metadata event for the same track;
+        # fetch it then rather than keeping the cover blank for the track.
+        # Only for a URL not tried yet: a fetch that failed is not retried
+        # on every event (progress ticks included), which would flicker.
+        art_arrived = bool(art_url and art_url != self._art_url_tried
+                           and self._cached_media_data
+                           and not self._cached_media_data.get("artwork"))
+        if track_id != self._current_track_id or art_arrived:
+            new_track = track_id != self._current_track_id
             self._current_track_id = track_id
-            art_url = fields["art_url"]
+            self._art_url_tried = art_url
+            if new_track and external and not overridden:
+                # External track change (the playing edge above has already
+                # done this for a start). Before the broadcast and
+                # without the idle push — see SonosPlayer._on_external_track_change.
+                await self.notify_router_playback_override(force=True,
+                                                           push_idle=False)
             artwork_b64 = None
             artwork_size = None
             if art_url:
@@ -507,10 +538,10 @@ class MozartPlayer(PlayerBase):
             }
             self._cached_media_data = media_data
             await self.broadcast_media_update(media_data, "track_change")
-            logger.info("Track changed: %s — %s", artist, title)
-            if self.seconds_since_command() > USER_ACTION_HORIZON:
-                self._spawn(self.notify_router_playback_override(force=True),
-                            name="playback_override")
+            if new_track:
+                logger.info("Track changed: %s — %s", artist, title)
+            else:
+                logger.info("Artwork arrived for: %s — %s", artist, title)
         elif self._cached_media_data:
             if self._cached_media_data.get("state") != st:
                 self._cached_media_data["state"] = st

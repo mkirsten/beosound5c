@@ -1055,6 +1055,99 @@ async def handle_discover_bno(request):
         return web.json_response([], headers={'Access-Control-Allow-Origin': '*'})
 
 
+async def _ha_api_status(session, url: str, token: str = '') -> int | None:
+    """HTTP status of ``<url>/api/`` (200 = token OK, 401 = HA without a
+    valid token), or None when nothing answers. Self-signed HTTPS is
+    accepted: this only checks reachability, it never sends data on."""
+    headers = {'Authorization': f'Bearer {token}'} if token else {}
+    try:
+        async with session.get(f"{url.rstrip('/')}/api/", headers=headers, ssl=False,
+                               timeout=aiohttp.ClientTimeout(total=4)) as resp:
+            return resp.status
+    except Exception:
+        return None
+
+
+_HA_FALLBACK_HOSTS = ('homeassistant.local', 'homeassistant', 'ha.local', 'hass.local')
+
+
+async def handle_discover_ha(request):
+    """GET /discover/ha — find Home Assistant from the Pi.
+
+    The config page used to probe homeassistant.local from the browser, but
+    that is a cross-origin fetch HA doesn't allow (CORS), so it reported
+    "Not found" for every install. Here HA's own mDNS advert
+    (``_home-assistant._tcp``) is browsed and each candidate URL is checked
+    from the Pi; the usual hostnames are tried when mDNS finds nothing."""
+    cors = {'Access-Control-Allow-Origin': '*'}
+    candidates: list[tuple[str, list[str]]] = []   # (name, urls to try in order)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            'avahi-browse', '-r', '-t', '-p', '_home-assistant._tcp',
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+        seen = set()
+        for line in stdout.decode(errors='replace').splitlines():
+            parts = line.split(';')
+            if len(parts) < 9 or parts[0] != '=' or parts[2] != 'IPv4':
+                continue
+            addr, port = parts[7], parts[8] or '8123'
+            if addr in seen:
+                continue
+            seen.add(addr)
+            txt = _avahi_txt(parts)
+            urls = [u for u in (txt.get('internal_url'), txt.get('base_url')) if u]
+            urls.append(f'http://{addr}:{port}')
+            candidates.append((txt.get('location_name') or parts[3], urls))
+    except FileNotFoundError:
+        logger.debug('avahi-browse not found — HA mDNS discovery unavailable')
+    except Exception as e:   # includes TimeoutError: fall back to hostnames
+        logger.debug('HA mDNS discovery: %s', e)
+    if not candidates:
+        candidates = [(h, [f'http://{h}:8123']) for h in _HA_FALLBACK_HOSTS]
+
+    async def first_reachable(name, urls):
+        for url in dict.fromkeys(urls):
+            if await _ha_api_status(session, url) in (200, 401, 403):
+                return {'name': name, 'url': url.rstrip('/')}
+        return None
+
+    async with aiohttp.ClientSession() as session:
+        results = await asyncio.gather(*(first_reachable(n, u) for n, u in candidates))
+    found, seen_urls = [], set()
+    for r in results:
+        if r and r['url'] not in seen_urls:
+            seen_urls.add(r['url'])
+            found.append(r)
+    logger.info('HA discovery: %s', ', '.join(r['url'] for r in found) or 'nothing found')
+    return web.json_response(found, headers=cors)
+
+
+async def handle_ha_test(request):
+    """POST /config/test-ha {url, token} — check HA from the Pi, which is where the
+    services will talk to it from (a browser fetch is blocked by CORS).
+    A blank token means the one already saved in secrets.env."""
+    if not request_origin_ok(request):
+        return _forbidden_cross_origin(request, 'POST /config/test-ha')
+    cors = _cors_headers(request)
+    if request.method == 'OPTIONS':
+        return web.Response(headers={**cors,
+                                     'Access-Control-Allow-Methods': 'POST, OPTIONS',
+                                     'Access-Control-Allow-Headers': 'Content-Type'})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    url = (body.get('url') or '').strip()
+    if not re.match(r'^https?://', url):
+        return web.json_response({'status': None, 'error': 'bad url'}, status=400, headers=cors)
+    token = (body.get('token') or '').strip() or os.getenv('HA_TOKEN', '')
+    async with aiohttp.ClientSession() as session:
+        status = await _ha_api_status(session, url, token)
+    return web.json_response({'status': status, 'token_used': bool(token)}, headers=cors)
+
+
 SECRETS_PATH = '/etc/beosound5c/secrets.env'
 
 
@@ -2669,6 +2762,9 @@ async def main():
     app.router.add_get('/discover/wiim', handle_discover_wiim)
     app.router.add_get('/discover/mozart', handle_discover_bno)
     app.router.add_get('/discover/ase', handle_discover_bno)
+    app.router.add_get('/discover/ha', handle_discover_ha)
+    app.router.add_post('/config/test-ha', handle_ha_test)
+    app.router.add_options('/config/test-ha', handle_ha_test)
     app.router.add_post('/config', handle_config_save)
     app.router.add_options('/config', handle_config_save)
     runner = web.AppRunner(app, access_log=None)
