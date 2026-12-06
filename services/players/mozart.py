@@ -38,6 +38,7 @@ import logging
 import os
 import sys
 import time
+from urllib.parse import quote
 
 import aiohttp
 
@@ -187,7 +188,14 @@ class MozartPlayer(PlayerBase):
             async with self._http_session.request(
                 method, f"{self._base()}{path}", json=body,
                 timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
-                resp.raise_for_status()
+                if resp.status >= 400:
+                    # Mozart answers refusals with an ErrorModel body
+                    # (e.g. 403 "Not allowed to initiate join"); the
+                    # status alone doesn't say why.
+                    detail = (await resp.text())[:300]
+                    logger.warning("Mozart %s %s -> HTTP %d: %s",
+                                   method, path, resp.status, detail)
+                    return False
                 return True
         except Exception as e:
             logger.warning("Mozart %s %s failed: %s", method, path, e or type(e).__name__)
@@ -327,7 +335,11 @@ class MozartPlayer(PlayerBase):
         if not jid:
             raise RuntimeError(f"no Beolink jid for {ip}")
         we_lead = self._current_playback_state == "playing"
-        path = f"/beolink/expand/{jid}" if we_lead else f"/beolink/join/{jid}"
+        # JIDs carry '@' and '.'; escape as the B&O app does.
+        jid_q = quote(jid, safe="")
+        path = f"/beolink/expand/{jid_q}" if we_lead else f"/beolink/join/{jid_q}"
+        logger.info("SPEAKERS: %s %s (%s)", "expand to" if we_lead else "join",
+                    info.get("name", ip), jid)
         if not await self._cmd("POST", path):
             raise RuntimeError("Beolink group command failed")
         return self.name if we_lead else info.get("name", ip)
