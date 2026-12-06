@@ -205,8 +205,13 @@ class MozartPlayer(PlayerBase):
 
     async def play(self, uri=None, url=None, track_uri=None, meta=None,
                    radio=False, track_uris=None) -> bool:
-        if uri:
-            logger.warning("Mozart does not consume ShareLink URIs — ignoring uri=%s", uri)
+        if uri and not url:
+            # A ShareLink URI (Apple Music, Spotify) names a track in a
+            # streaming service. The Mozart API has no way to start one —
+            # resuming instead would just restart whatever played last.
+            logger.warning("Mozart can't play streaming-service links "
+                           "(Apple Music needs a Sonos player) — ignoring %s", uri)
+            return False
         if url:
             # Uri schema: {"location": "<url>"}
             ok = await self._cmd("POST", "/playback/uri", body={"location": url})
@@ -406,7 +411,7 @@ class MozartPlayer(PlayerBase):
                     logger.info("Mozart reachable again after %d failed polls",
                                 consecutive_failures)
                     consecutive_failures = 0
-                await self._handle_state(state)
+                await self._apply_state(state)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -430,7 +435,7 @@ class MozartPlayer(PlayerBase):
                     logger.info("Mozart event stream connected")
                     state = await self._get("/playback/state")
                     if state:
-                        await self._handle_state(state)
+                        await self._apply_state(state)
                     async for msg in ws:
                         if msg.type == aiohttp.WSMsgType.TEXT:
                             try:
@@ -469,9 +474,14 @@ class MozartPlayer(PlayerBase):
             return
         state = dict(self._last_state)
         state[key] = data
-        await self._handle_state(state)
+        await self._apply_state(state)
 
-    async def _handle_state(self, state: dict):
+    async def _apply_state(self, state: dict):
+        # Not "_handle_state": that name is PlayerBase's GET /player/state
+        # route handler. Overriding it made every router poll (every 3 s)
+        # feed the HTTP request in as a playback state, which blanked the
+        # track (PLAYING flickered, no artwork) and made SPEAKERS join
+        # instead of expand because we no longer looked like we were playing.
         self._last_state = state
         st = render_state(state.get("state"))
         prev = self._current_playback_state

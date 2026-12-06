@@ -48,7 +48,7 @@ def _state(st="playing", title="Moondance", art=None):
 
 def test_external_start_clears_the_source_before_broadcasting():
     p, calls = _player()
-    asyncio.run(p._handle_state(_state()))
+    asyncio.run(p._apply_state(_state()))
     kinds = [c[0] for c in calls]
     assert kinds == ["override", "broadcast"], calls
     assert calls[0][1] == {"force": True, "push_idle": False}
@@ -56,9 +56,9 @@ def test_external_start_clears_the_source_before_broadcasting():
 
 def test_external_skip_while_playing_clears_once_before_broadcasting():
     p, calls = _player()
-    asyncio.run(p._handle_state(_state()))
+    asyncio.run(p._apply_state(_state()))
     calls.clear()
-    asyncio.run(p._handle_state(_state(title="Into the Mystic")))
+    asyncio.run(p._apply_state(_state(title="Into the Mystic")))
     assert [c[0] for c in calls] == ["override", "broadcast"]
     assert calls[0][1]["push_idle"] is False
 
@@ -66,19 +66,19 @@ def test_external_skip_while_playing_clears_once_before_broadcasting():
 def test_a_start_from_the_bs5c_does_not_override():
     p, calls = _player()
     p.seconds_since_command = lambda: 0.5
-    asyncio.run(p._handle_state(_state()))
+    asyncio.run(p._apply_state(_state()))
     assert [c[0] for c in calls] == ["broadcast"]
 
 
 def test_late_artwork_is_fetched_once_per_url():
     p, calls = _player()
-    asyncio.run(p._handle_state(_state()))                       # no art yet
+    asyncio.run(p._apply_state(_state()))                       # no art yet
     assert p.fetch_artwork.await_count == 0
-    asyncio.run(p._handle_state(_state(art="http://core/a.jpg")))
+    asyncio.run(p._apply_state(_state(art="http://core/a.jpg")))
     assert p.fetch_artwork.await_count == 1
     # The fetch failed (returns None); progress events must not retry it.
     for _ in range(3):
-        asyncio.run(p._handle_state(_state(art="http://core/a.jpg")))
+        asyncio.run(p._apply_state(_state(art="http://core/a.jpg")))
     assert p.fetch_artwork.await_count == 1
     assert [c[1] for c in calls if c[0] == "broadcast"] == ["track_change", "track_change"]
 
@@ -99,3 +99,12 @@ def test_speakers_keep_being_looked_for_until_registered(monkeypatch):
     asyncio.run(p._register_speakers_when_found())
     assert p._speakers_registered
     assert p.register_speakers_source.await_count == 2
+
+
+def test_streaming_link_is_refused_not_resumed():
+    """An Apple Music/Spotify link can't start on a Core; resuming instead
+    restarted whatever played last (or 400 "No active source")."""
+    p, _ = _player()
+    p._cmd = AsyncMock(return_value=True)
+    assert asyncio.run(p.play(uri="https://music.apple.com/se/song/x/1")) is False
+    p._cmd.assert_not_called()

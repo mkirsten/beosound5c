@@ -119,11 +119,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             self._load_playlists()
             self._detect_player()
 
-            if self.player == "local":
+            player_type = cfg("player", "type", default="local")
+            if player_type != "sonos":
+                # Apple Music streams are DRM-protected: only a player that
+                # can start Apple Music itself from a link (Sonos ShareLink)
+                # can play them. Browsing still works.
                 log.warning(
-                    "Apple Music is configured but the local player cannot "
-                    "decrypt Apple Music streams. Playback will fail. Use a "
-                    "Sonos (ShareLink) or BlueSound player to play Apple Music.")
+                    "Apple Music can only play on a Sonos player; the "
+                    "configured '%s' player can't start it. Playback will "
+                    "fail.", player_type)
 
             caps = await self.player_capabilities()
             if caps:
