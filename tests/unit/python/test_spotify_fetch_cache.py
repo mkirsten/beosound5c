@@ -38,7 +38,7 @@ def test_loads_cache_when_every_track_has_required_fields(tmp_path):
         {
             "id": "pl1", "snapshot_id": "abc",
             "tracks": [
-                {"name": "t1", "artist": "a", "album": "alb", "uri": "u"},
+                {"name": "t1", "artist": "a", "album": "alb", "artists": [], "album_id": "x", "uri": "u"},
             ],
         },
     ]
@@ -66,7 +66,7 @@ def test_drops_playlist_whose_tracks_lack_album(tmp_path):
         {
             "id": "fresh", "snapshot_id": "lmn",
             "tracks": [
-                {"name": "t1", "artist": "a", "album": "alb", "uri": "u"},
+                {"name": "t1", "artist": "a", "album": "alb", "artists": [], "album_id": "x", "uri": "u"},
             ],
         },
     ]
@@ -94,10 +94,29 @@ def test_missing_snapshot_id_defaults_to_empty(tmp_path):
         {
             "id": "pl1",  # no snapshot_id
             "tracks": [
-                {"name": "t1", "artist": "a", "album": "alb", "uri": "u"},
+                {"name": "t1", "artist": "a", "album": "alb", "artists": [], "album_id": "x", "uri": "u"},
             ],
         },
     ]
     p = _write(tmp_path, data)
     cache, _ = _load_cache(str(p))
     assert cache["pl1"]["snapshot_id"] == ""
+
+
+def test_tracks_keep_their_artists_and_album():
+    from sources.spotify.fetch import track_entry
+    t = track_entry({
+        "name": "Song", "id": "t1", "uri": "spotify:track:t1",
+        "artists": [{"id": "a1", "name": "One"}, {"id": "a2", "name": "Two, Three"}],
+        "album": {"id": "al1", "name": "Album", "images": [{"url": "img"}]},
+    }, "url")
+    assert t["artist"] == "One, Two, Three"
+    assert t["artists"] == [{"id": "a1", "name": "One"}, {"id": "a2", "name": "Two, Three"}]
+    assert (t["album"], t["album_id"], t["image"]) == ("Album", "al1", "img")
+
+
+def test_drops_playlist_whose_tracks_lack_artists(tmp_path):
+    p = _write(tmp_path, [{"id": "old", "snapshot_id": "x",
+                           "tracks": [{"name": "t", "artist": "a", "album": "b", "uri": "u"}]}])
+    cache, stale = _load_cache(str(p))
+    assert (cache, stale) == ({}, 1)

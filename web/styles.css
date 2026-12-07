@@ -96,6 +96,15 @@ html, body {
   height: 700px;
 }
 
+/* To the edges of the screen for a list that goes round the wheel, so its middle is
+   the wheel's (arc-utils.js, softarc/browse-list.js) */
+#contentArea:has(> :is(#spotify-container, #tidal-container, #apple-music-container,
+                       #plex-container, #jellyfin-container)) {
+  top: 0 !important;
+  width: 844px !important;
+  height: 768px !important;
+}
+
 .list-item:hover {
   font-weight: bold;
   color: rgba(102,153,255,1);
