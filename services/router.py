@@ -41,6 +41,7 @@ from lib.endpoints import (
     PLAYER_JOIN,
     PLAYER_MEDIA,
     PLAYER_PLAY_FROM_QUEUE,
+    PLAYER_SEEK,
     PLAYER_STATE,
     PLAYER_STOP,
     PLAYER_TRACK_URI,
@@ -55,6 +56,7 @@ from lib.source_registry import (
     Source, SourceRegistry, DEFAULT_SOURCE_HANDLES, DEFAULT_SOURCE_PORTS,
 )
 from lib.transport import Transport
+from lib.display_settings import DisplaySettings
 from lib.volume_adapters import create_volume_adapter, infer_volume_type
 from lib.watchdog import watchdog_loop
 
@@ -95,6 +97,7 @@ class EventRouter:
         self._balance_step = 1
         self._pre_mute_vol: float = 30.0
         self._session: aiohttp.ClientSession | None = None
+        self.display = DisplaySettings()
         self._volume = None
         self._accept_player_volume = False
         self._menu_order: list[dict] = []
@@ -983,14 +986,14 @@ class EventRouter:
         if (self._music_video_client
                 and mv_artist and mv_title
                 and mv_source != "radio"
-                and mv_state_ok
                 and not payload.get("music_video_url")):
             cached = self._music_video_client.get_cached(mv_artist, mv_title)
             if cached:
-                # Instant cache hit — include in this push
+                # Instant cache hit — include in this push, also when paused:
+                # without it the UI takes the video away
                 payload["music_video_url"] = cached
                 logger.info("Music video cache hit for %s – %s", mv_artist, mv_title)
-            elif cached is None:
+            elif cached is None and mv_state_ok:
                 # Not yet looked up — spawn background lookup (once per track)
                 pending_key = f"{mv_artist}||{mv_title}"
                 if pending_key != self._music_video_pending_key:
@@ -1372,6 +1375,51 @@ async def handle_broadcast(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok"})
 
 
+async def handle_display(request: web.Request) -> web.Response:
+    """GET, POST /router/display — what was chosen in SYSTEM > Display."""
+    display = router_instance.display
+    if request.method == "POST":
+        try:
+            changes = display.change(await request.json())
+        except ValueError as e:   # also invalid JSON
+            return web.json_response({"error": str(e)}, status=400)
+        logger.info("Display: %s", changes)
+        await asyncio.get_running_loop().run_in_executor(None, display.save)
+        await router_instance.media.broadcast("display_settings", display.values)
+    return web.json_response(display.values)
+
+
+async def handle_seek(request: web.Request) -> web.Response:
+    """POST /router/seek {"position_ms": n} — move within the current track.
+
+    The player is asked first. What it can't see (Spotify playing on a device
+    of its own) is up to the active source."""
+    try:
+        position_ms = (await request.json()).get("position_ms")
+    except Exception:
+        return web.json_response({"error": "invalid json"}, status=400)
+    if (isinstance(position_ms, bool) or not isinstance(position_ms, (int, float))
+            or not 0 <= position_ms < 86_400_000):
+        return web.json_response({"error": "missing or invalid 'position_ms'"}, status=400)
+    position_ms = int(position_ms)
+    router_instance.touch_activity()
+    source = router_instance.registry.active_source
+    targets = [(PLAYER_SEEK, {"position_ms": position_ms})]
+    if source and source.command_url:
+        targets.append((source.command_url, {"command": "seek", "position_ms": position_ms}))
+    for url, body in targets:
+        try:
+            async with router_instance._session.post(
+                url, json=body, timeout=aiohttp.ClientTimeout(total=5),
+            ) as resp:
+                if resp.status == 200 and (await resp.json()).get("seeked"):
+                    logger.info("Seek to %.1f s", position_ms / 1000)
+                    return web.json_response({"status": "ok"})
+        except Exception as e:
+            logger.debug("Seek: %s: %s", url, e)
+    return web.json_response({"error": "nothing that can seek is playing"}, status=409)
+
+
 async def handle_touch(request: web.Request) -> web.Response:
     """POST /router/touch — reset the auto-standby idle clock.
 
@@ -1436,6 +1484,9 @@ def create_app() -> web.Application:
     app.router.add_get("/router/media", router_instance._handle_media_get)
     app.router.add_post("/router/broadcast", handle_broadcast)
     app.router.add_post("/router/touch", handle_touch)
+    app.router.add_post("/router/seek", handle_seek)
+    app.router.add_get("/router/display", handle_display)
+    app.router.add_post("/router/display", handle_display)
     app.router.add_get("/router/queue", handle_queue)
     app.router.add_post("/router/queue/play", handle_queue_play)
     app.on_startup.append(on_startup)

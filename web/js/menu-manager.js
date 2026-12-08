@@ -73,6 +73,8 @@ class MenuManager {
                                 </div>
                             </div>
                         </div>
+                        <div class="playing-shade"></div>
+                        ${window.PROGRESS_ORBIT || ''}
                         <div class="playing-info-slot media-view-info">
                             <div class="media-view-state"></div>
                             <div id="media-title" class="media-view-title">—</div>

@@ -136,6 +136,14 @@ function processLaserEvent(data) {
     eventsProcessed++;
 }
 
+// Something was touched: show the times on PLAYING for a moment.
+let touchedTimer = null;
+function noteTouch() {
+    document.body.classList.add('touched');
+    clearTimeout(touchedTimer);
+    touchedTimer = setTimeout(() => document.body.classList.remove('touched'), 4000);
+}
+
 function updateViaStore(angle, laserPosition) {
     const uiStore = window.uiStore;
     if (!uiStore) return;
@@ -186,6 +194,9 @@ function routeNavToView(page, data, uiStore) {
         const ctrl = window.SourcePresets?.[uiStore.activeSource]?.controller;
         if (ctrl?.isActive && ctrl.handleNavEvent && ctrl.handleNavEvent(data)) return true;
     }
+
+    // Full-screen PLAYING — the wheel moves through the track
+    if (window.SeekWheel?.turn(data.direction, data.speed)) return true;
 
     // Iframe page — iframe owns nav
     if (window.IframeMessenger?.routeHasIframe(page)) {
@@ -475,6 +486,7 @@ function sendToRouter(action) {
         action: action
     };
     console.log(`[ROUTER] Sending action: ${action}`);
+    window.ElapsedTime?.checkSoon?.();
     fetch(`${AppConfig.routerUrl}/router/event`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

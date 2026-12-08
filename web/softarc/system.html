@@ -31,6 +31,11 @@
         if (window.BEO_DEV_MODE)
             document.write('<script src="system-mocks.js"><\/script>');
     </script>
+    <script>
+        // For display-settings.js
+        window.AppConfig = window.AppConfig || { routerUrl: 'http://' + BEO_SVC_HOST + ':8770' };
+    </script>
+    <script src="../js/display-settings.js"></script>
 
     <style>
         * {
@@ -284,6 +289,43 @@
             color: #888;
         }
 
+        /* Display section */
+        .display-views {
+            margin: 8px;
+            display: grid;
+            grid-template-columns: repeat(2, 210px);
+            gap: 18px 22px;
+        }
+        .display-view {
+            position: relative;
+            outline: 1px solid #2a2a2c;
+            opacity: 0.55;
+            cursor: pointer;
+        }
+        .display-view svg {
+            display: block;
+            width: 100%;
+        }
+        .display-view.selected {
+            outline: 2px solid #f4f1ec;
+            outline-offset: 4px;
+            opacity: 1;
+        }
+        .display-view.chosen {
+            opacity: 1;
+        }
+        .display-view.chosen::after {
+            content: '';
+            position: absolute;
+            right: 10px;
+            top: 8px;
+            width: 7px;
+            height: 13px;
+            border: solid #fff;
+            border-width: 0 2px 2px 0;
+            transform: rotate(45deg);
+            filter: drop-shadow(0 0 3px #000);
+        }
         /* People section */
         .people-section .people-grid {
             display: grid;
@@ -838,6 +880,7 @@
     <div id="app">
         <nav class="section-nav">
             <div class="section-tab active" data-section="info">Info</div>
+            <div class="section-tab" data-section="display">Display</div>
             <div class="section-tab" data-section="services">Services</div>
             <div class="section-tab" data-section="remotes">Remotes</div>
             <div class="section-tab" data-section="people">People</div>
@@ -931,6 +974,11 @@
             <div class="people-grid" id="people-grid">
                 <span class="people-loading">Loading people...</span>
             </div>
+        </div>
+
+        <!-- Display Section -->
+        <div class="section-content" id="display">
+            <div class="display-views" id="display-views"></div>
         </div>
 
         <!-- Config Section -->
@@ -1472,9 +1520,38 @@
             'USB':'usb','NEWS':'news','SCENES':'scenes','SYSTEM':'system','SHOWING':'showing',
         };
 
+        // The PLAYING layouts in small: the screen, with the wheel on its right.
+        // Artwork places as in immersive-mode.js.
+        function layoutPicture(view) {
+            const [x, y, size] = { classic: [50, 72, 595], orbit: [152, 36, 568], dock: [316, 64, 640],
+                curve: [56, 124, 520], edge: [0, 0, 768] }[view];
+            const word = (x, y, width, height, opacity) =>
+                `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${height / 2}" fill="#f4f1ec" fill-opacity="${opacity}"/>`;
+            const words = {
+                classic: word(675, 560, 230, 24, 0.9) + word(675, 604, 150, 14, 0.7) + word(675, 634, 110, 14, 0.4),
+                orbit: word(152, 644, 330, 24, 0.9) + word(152, 688, 190, 14, 0.7),
+                dock: word(48, 600, 220, 24, 0.9) + word(48, 644, 150, 14, 0.7) + word(48, 674, 110, 14, 0.4),
+                curve: word(650, 500, 220, 24, 0.9) + word(730, 548, 180, 14, 0.7) + word(800, 590, 150, 14, 0.4),
+                edge: word(48, 630, 420, 28, 0.95) + word(48, 682, 210, 14, 0.75),
+            }[view];
+            const id = `lp-${view}`;
+            return `<svg viewBox="0 0 1024 768" aria-label="${view}">
+                <defs><linearGradient id="${id}-r"><stop offset=".7" stop-opacity="0"/><stop offset="1"/></linearGradient>
+                <linearGradient id="${id}-b" x1="0" y1="0" x2="0" y2="1"><stop offset=".5" stop-opacity="0"/><stop offset="1" stop-opacity=".85"/></linearGradient>
+                <linearGradient id="${id}-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a5266"/><stop offset="1" stop-color="#23262f"/></linearGradient></defs>
+                <rect width="1024" height="768" fill="#000"/>
+                <rect x="${x}" y="${y}" width="${size}" height="${size}" fill="url(#${id}-a)"/>
+                <image x="${x}" y="${y}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid slice"/>
+                ${view === 'edge' ? `<rect width="769" height="768" fill="url(#${id}-r)"/><rect width="769" height="768" fill="url(#${id}-b)"/>` : ''}
+                ${view === 'dock' ? '<circle cx="1146" cy="384" r="320" fill="#000"/>' : ''}
+                <circle cx="1146" cy="384" r="258" fill="#19191b"/>
+                ${view === 'classic' ? '' : '<path d="M1003 652A304 304 0 0 1 842 372" fill="none" stroke="#f4f1ec" stroke-opacity=".7" stroke-width="5"/>'}
+                ${words}</svg>`;
+        }
+
         class SystemPanel {
             constructor() {
-                this.sections = ['info', 'services', 'remotes', 'people', 'config'];
+                this.sections = ['info', 'display', 'services', 'remotes', 'people', 'config'];
                 this.currentSection = 0;
                 this.inputWs = null;
                 this.serviceStatus = {};
@@ -1499,6 +1576,7 @@
                 this.updateAvailable = false;
                 this.latestVersion = null;
                 this.relNotesVisible = false;
+                this.displayItem = 0;
 
                 this.init();
             }
@@ -1704,6 +1782,8 @@
                 } else if (button === 'go') {
                     if (section === 'info' && this.updateAvailable) {
                         this.showReleaseNotes();
+                    } else if (section === 'display') {
+                        this.chooseDisplayItem();
                     } else if (section === 'services') {
                         this.restartSubcardService();
                     } else if (section === 'remotes') {
@@ -1728,7 +1808,9 @@
 
                 const section = this.sections[this.currentSection];
 
-                if (section === 'services') {
+                if (section === 'display') {
+                    this.moveDisplayItem(direction === 'clock' ? 1 : -1);
+                } else if (section === 'services') {
                     if (direction === 'counter') {
                         this.currentSubcard = (this.currentSubcard - 1 + SUBCARDS.length) % SUBCARDS.length;
                     } else if (direction === 'clock') {
@@ -1788,6 +1870,10 @@
                         clearInterval(this.remotesRefreshInterval);
                         this.remotesRefreshInterval = null;
                     }
+                }
+
+                if (section === 'display') {
+                    this.openDisplay();
                 }
 
                 if (section === 'people') {
@@ -2172,6 +2258,56 @@
                     .map(part => part.charAt(0).toUpperCase())
                     .slice(0, 2)
                     .join('');
+            }
+
+            // ── Display ──
+
+            async openDisplay() {
+                const at = DisplaySettings.VIEWS.indexOf(DisplaySettings.get('playing_view'));
+                this.displayItem = Math.max(0, at);
+                this.drawDisplay();
+                await DisplaySettings.load();
+            }
+
+            moveDisplayItem(step) {
+                const now = Date.now();
+                if (now - (this.lastDisplayMove || 0) < 160) return;
+                this.lastDisplayMove = now;
+                const last = DisplaySettings.VIEWS.length - 1;
+                this.displayItem = Math.max(0, Math.min(last, this.displayItem + step));
+                this.drawDisplay();
+            }
+
+            chooseDisplayItem() {
+                DisplaySettings.set('playing_view', DisplaySettings.VIEWS[this.displayItem]);
+                this.drawDisplay();
+            }
+
+            drawDisplay() {
+                const list = document.getElementById('display-views');
+                let cover = '';
+                try { cover = window.parent.uiStore?.mediaInfo?.artwork || ''; } catch (e) { /* not in the shell */ }
+                if (this.displayCover !== cover || !list.children.length) {
+                    this.displayCover = cover;
+                    list.replaceChildren(...DisplaySettings.VIEWS.map((view, i) => {
+                        const item = document.createElement('div');
+                        item.className = 'display-view';
+                        item.innerHTML = layoutPicture(view);
+                        const image = item.querySelector('image');
+                        if (cover) image.setAttribute('href', cover);
+                        else image.remove();
+                        item.addEventListener('click', () => {
+                            this.displayItem = i;
+                            this.chooseDisplayItem();
+                        });
+                        return item;
+                    }));
+                }
+                [...list.children].forEach((item, i) => {
+                    item.classList.toggle('selected', i === this.displayItem);
+                    item.classList.toggle('chosen',
+                        DisplaySettings.VIEWS[i] === DisplaySettings.get('playing_view'));
+                });
             }
 
             // ── Config ──
