@@ -165,6 +165,8 @@ Uses the original B&O PowerLink bus via a PC2/MasterLink USB interface. The BS5c
 "volume": { "type": "powerlink", "max": 70 }
 ```
 
+**BeoLab 5:** add `"speaker_type": "beolab5"`. BeoLab 5 stays silent on PowerLink unless it gets data messages with the volume and source; this setting sends them. It can also play S/PDIF, if you connect that to the speakers as well as PowerLink. `"speaker_input"` picks what they play: `"spdif"` (default; falls back to PowerLink audio if there is no S/PDIF signal) or `"powerlink"` (always analog). An **INPUT** menu item, shown only with this setup, switches between them and remembers the choice. See [powerlink-data.md](powerlink-data.md).
+
 ### HDMI
 
 Uses the Pi's second micro-HDMI port (HDMI1) as a digital audio output. HDMI0 drives the BS5 display. Volume is controlled via ALSA software mixer (`amixer`). Connect to an amplifier, soundbar, or any device with HDMI audio input.

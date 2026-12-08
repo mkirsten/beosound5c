@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Input - Beosound 5c</title>
+
+    <!-- Favicons -->
+    <link rel="icon" type="image/x-icon" href="../assets/favicons/favicon.ico">
+    <link rel="icon" type="image/png" sizes="16x16" href="../assets/favicons/favicon-16x16.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicons/favicon-32x32.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="../assets/favicons/apple-touch-icon.png">
+    <link rel="manifest" href="../assets/favicons/site.webmanifest">
+    <meta name="theme-color" content="#000000">
+
+    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="../assets/phosphor/phosphor.css">
+</head>
+<body>
+    <div id="app">
+        <div class="counter">
+            <div id="counter-path"></div>
+            <span id="current-item">1</span> / <span id="total-items">0</span>
+        </div>
+        <div class="hierarchy-depth-1" id="hierarchy-background"></div>
+        <div class="arc-container" id="arc-container"></div>
+    </div>
+
+    <script src="../js/config.js"></script>
+    <script src="../js/demo-backend.js"></script>
+    <script src="../js/arc-utils.js"></script>
+    <script src="../js/emulator-bridge.js"></script>
+    <script src="script-v2.js"></script>
+    <script>
+        // BeoLab 5 input: S/PDIF, or the analog audio on PowerLink. The router
+        // only puts this in the menu when volume.speaker_type is "beolab5".
+        const INPUT_URL = getServiceUrl('mixerUrl', 8768) + '/mixer/input';
+        const INPUTS = [
+            { id: 'spdif', name: 'S/PDIF', icon: 'waveform' },
+            { id: 'powerlink', name: 'POWERLINK', icon: 'plugs-connected' },
+        ];
+
+        // Take the wheel and buttons from the shell (see docs/webpage-input.md).
+        window.beoHandlesInput = true;
+
+        let current = null;
+
+        async function requestInput(options) {
+            const resp = await fetch(INPUT_URL, options);
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+            current = data.input;
+        }
+
+        async function loadInputs() {
+            try {
+                await requestInput();
+            } catch (error) {
+                console.error('[INPUT]', error.message);
+                return [{ id: 'unavailable', name: 'Speaker input unavailable',
+                          icon: 'warning', actionable: false }];
+            }
+            return INPUTS;
+        }
+
+        function mapInput(input) {
+            if (input.actionable === false) return input;
+            const active = input.id === current;
+            return {
+                ...input,
+                icon: active ? 'check-circle' : input.icon,
+                color: active ? '#ffffff' : 'rgba(255,255,255,0.45)',
+                actionable: true,
+            };
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            window.arcListInstance = new ArcList({
+                rootLoader: loadInputs,
+                levels: [{ itemMapper: mapInput, isContainer: () => false }],
+                storagePrefix: 'speaker_input_arclist',
+                context: 'speaker_input',
+                onGo: async (item) => {
+                    if (!INPUTS.some(input => input.id === item.id)) return;
+                    try {
+                        await requestInput({
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ input: item.id }),
+                        });
+                    } catch (error) {
+                        console.error('[INPUT]', error.message);
+                    }
+                    await window.arcListInstance.reloadData();
+                },
+            });
+        });
+    </script>
+</body>
+</html>

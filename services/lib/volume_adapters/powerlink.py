@@ -7,7 +7,7 @@ HTTP port (default 8768).  This adapter is a thin HTTP client.
 Chain: router.py -> PowerLinkVolume -> HTTP -> masterlink.py -> PC2 USB -> speakers
 
 Volume is an absolute value (0-max).  masterlink.py uses 0xE3 to set initial
-volume at power-on and 0xEB steps for live changes.  The device echoes back
+volume at power-on and 0xEB for live changes.  The device echoes back
 confirmed volume via USB feedback messages.
 
 Tone (bass/treble/balance/loudness) goes through masterlink.py's /mixer/tone

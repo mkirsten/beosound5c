@@ -202,6 +202,8 @@
         });
     }
 
+    let demoSpeakerInput = 'spdif';
+
     // ── Fetch interception ──
     const realFetch = window.fetch.bind(window);
 
@@ -239,6 +241,12 @@
                 duration_ms: DURATION_MS,
                 state: 'playing',
             }));
+        }
+
+        // INPUT view (softarc/speaker_input.html): remembers the choice.
+        if (url.includes('/mixer/input')) {
+            if (init?.method === 'POST') demoSpeakerInput = JSON.parse(init.body).input;
+            return Promise.resolve(jsonResponse({ ok: true, input: demoSpeakerInput }));
         }
 
         // HOME view readouts. Plausible house readings so the view can be

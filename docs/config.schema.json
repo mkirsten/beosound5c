@@ -197,6 +197,18 @@
           "description": "Source input identifier for power-on (c4amp only).",
           "default": "01"
         },
+        "speaker_type": {
+          "type": "string",
+          "enum": ["", "beolab5"],
+          "description": "Speakers on the PowerLink socket (powerlink only). 'beolab5' also sends the PowerLink data messages BeoLab 5 needs for volume and source.",
+          "default": ""
+        },
+        "speaker_input": {
+          "type": "string",
+          "enum": ["spdif", "powerlink"],
+          "description": "Which BeoLab 5 input to play (needs speaker_type 'beolab5'): 'spdif', or 'powerlink' for the analog PowerLink audio. The INPUT menu item saves its choice here.",
+          "default": "spdif"
+        },
         "mixer_port": {
           "type": "integer",
           "description": "HTTP port of masterlink.py mixer API (powerlink only).",
