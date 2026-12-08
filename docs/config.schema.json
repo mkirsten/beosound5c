@@ -392,6 +392,19 @@
       "additionalProperties": false
     },
 
+    "music_video": {
+      "type": "object",
+      "description": "Music video background on the PLAYING view.",
+      "properties": {
+        "sync_offset_ms": {
+          "type": "number",
+          "description": "Fine-tunes music video sync. Positive moves the picture ahead of the music, negative behind it (e.g. when the speakers add delay).",
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+
     "showing": {
       "type": "object",
       "description": "SHOWING view configuration. Displays what's playing on a media player (e.g. Apple TV) via Home Assistant.",

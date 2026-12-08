@@ -20,6 +20,10 @@
     var CANVAS_SHOW_MS = 10000;        // min canvas dwell (extends to loop duration)
     var VIDEO_SHOW_MS = 25000;         // fixed music video dwell (videos don't loop)
     var FADE_MS = 800;
+    var SYNC_CHECK_MS = 1000;          // how often a visible video is corrected
+    var SEEK_AHEAD_S = 1.5;            // cue this far ahead, then wait for the music
+    var SEEK_TIMEOUT_MS = 5000;        // show anyway if a seek takes this long
+    var SEEK_COOLDOWN_MS = 8000;       // a slow stream must not be seeked repeatedly
 
     // ── State ──
     var active = false;
@@ -36,6 +40,9 @@
     var cycleTimer = null;
     var cycling = false;
     var fadeRAF = null;
+    var syncTimer = null;
+    var lastSyncSeek = 0;
+    var cueCleanup = null;
 
     // ── Helpers ──
 
@@ -156,14 +163,79 @@
         active = true;
         syncTextMirror();
         fadeIn();
+        startSync();
         document.dispatchEvent(new CustomEvent('bs5c:canvas-visibility', { detail: { visible: true } }));
     }
 
     function hide() {
         if (!active) return;
         active = false;
+        stopSync();
         fadeOut();
         document.dispatchEvent(new CustomEvent('bs5c:canvas-visibility', { detail: { visible: false } }));
+    }
+
+    // ── Sync to the music (music videos only; a canvas has no timeline) ──
+
+    // Seconds into the video that match the music, or null to play freely.
+    function syncTarget() {
+        if (currentMode !== 'video' || !video || !window.VideoSync || !window.ElapsedTime) return null;
+        var offset = (window.AppConfig && window.AppConfig.musicVideoOffsetMs) || 0;
+        return window.VideoSync.target(window.ElapsedTime.position(), video.duration, offset);
+    }
+
+    function cancelCue() {
+        if (cueCleanup) cueCleanup();
+        cueCleanup = null;
+    }
+
+    // Park the paused video slightly ahead of the music and call done when
+    // the music reaches it, so buffering time doesn't become lag.
+    function cueThen(target, done) {
+        cancelCue();
+        var timer = null;
+        function cleanup() {
+            clearTimeout(timer);
+            video.removeEventListener('seeked', onSeeked);
+            cueCleanup = null;
+        }
+        function finish() { cleanup(); done(); }
+        function onSeeked() {
+            var now = syncTarget();
+            var wait = now === null ? 0 : (video.currentTime - now) * 1000;
+            clearTimeout(timer);
+            timer = setTimeout(finish, Math.max(0, Math.min(wait, SEEK_AHEAD_S * 1000)));
+        }
+        cueCleanup = cleanup;
+        timer = setTimeout(finish, SEEK_TIMEOUT_MS);
+        video.addEventListener('seeked', onSeeked);
+        video.pause();
+        video.playbackRate = 1;
+        lastSyncSeek = performance.now();
+        video.currentTime = Math.min(target + SEEK_AHEAD_S, video.duration - 0.1);
+    }
+
+    function correctSync() {
+        if (!active || !video || video.seeking || video.paused) return;
+        var target = syncTarget();
+        if (target === null) { video.playbackRate = 1; return; }
+        var fix = window.VideoSync.correction(video.currentTime, target);
+        video.playbackRate = fix.rate;
+        if (fix.seek && performance.now() - lastSyncSeek > SEEK_COOLDOWN_MS) {
+            lastSyncSeek = performance.now();
+            video.currentTime = target;
+        }
+    }
+
+    function startSync() {
+        stopSync();
+        if (currentMode === 'video') syncTimer = setInterval(correctSync, SYNC_CHECK_MS);
+    }
+
+    function stopSync() {
+        clearInterval(syncTimer);
+        syncTimer = null;
+        if (video) video.playbackRate = 1;
     }
 
     // ── Auto-cycle ──
@@ -182,6 +254,7 @@
         cycling = false;
         clearTimeout(cycleTimer);
         cycleTimer = null;
+        cancelCue();
         if (active) hide();
         // Pause unconditionally — with autoplay+loop, a canvas stopped
         // during the artwork-dwell phase (before it was ever shown) keeps
@@ -205,7 +278,18 @@
             cycleTimer = setTimeout(tryShowVideo, 2000);
             return;
         }
-        // On resume (second+ cycle): skip a few seconds ahead so the viewer
+        var target = syncTarget();
+        if (target !== null) {
+            cueThen(target, function() {
+                // The view or track may have changed during the seek.
+                if (!cycling) return;
+                if (!window.ImmersiveMode || !window.ImmersiveMode.active) { stopCycle(); return; }
+                show();
+                scheduleArtwork();
+            });
+            return;
+        }
+        // Can't be synced. On resume (second+ cycle): skip a few seconds ahead so the viewer
         // doesn't see the same moment they just left. The video was paused at
         // its last position; advance past that rather than rewinding to zero.
         if (currentMode === 'video' && video && video.currentTime > 2
@@ -282,6 +366,7 @@
         ensureDOM();
         var mode = (url === musicVideoUrl && musicVideoUrl) ? 'video' : 'canvas';
         if (url === currentUrl && mode === currentMode) return;  // already loaded
+        if (cueCleanup) { cancelCue(); scheduleCanvas(); }  // cue was for the old video
         currentUrl = url;
         currentMode = mode;
         currentTrackId = (window.uiStore && window.uiStore.mediaInfo
