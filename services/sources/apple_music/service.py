@@ -25,7 +25,7 @@ from aiohttp import web
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # Sibling imports (this directory)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from apple_music_auth import AppleMusicAuth
+from apple_music_auth import AppleMusicAuth, developer_token_source
 from apple_music_tokens import load_tokens, save_tokens, delete_tokens
 
 from lib.config import cfg
@@ -119,11 +119,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             self._load_playlists()
             self._detect_player()
 
-            if self.player == "local":
+            player_type = cfg("player", "type", default="local")
+            if player_type != "sonos":
+                # Apple Music streams are DRM-protected: only a player that
+                # can start Apple Music itself from a link (Sonos ShareLink)
+                # can play them. Browsing still works.
                 log.warning(
-                    "Apple Music is configured but the local player cannot "
-                    "decrypt Apple Music streams. Playback will fail. Use a "
-                    "Sonos (ShareLink) or BlueSound player to play Apple Music.")
+                    "Apple Music can only play on a Sonos player; the "
+                    "configured '%s' player can't start it. Playback will "
+                    "fail.", player_type)
 
             caps = await self.player_capabilities()
             if caps:
@@ -185,6 +189,7 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
         app.router.add_get('/playlists', self._handle_playlists)
         app.router.add_get('/setup', self._handle_setup)
         app.router.add_get('/developer-token', self._handle_developer_token)
+        app.router.add_post('/developer-token', self._handle_set_developer_token)
         app.router.add_post('/callback', self._handle_callback)
         app.router.add_post('/logout', self._handle_logout)
 
@@ -196,6 +201,7 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             'has_credentials': self.auth.is_configured,
             'needs_reauth': self.auth.revoked,
             'developer_token_expired': not self.auth.developer_token_valid,
+            'developer_token_source': developer_token_source(),
             'last_refresh': self._last_refresh_wall.isoformat() if self._last_refresh_wall else None,
             'last_refresh_duration': self._last_refresh_duration,
             'digit_playlists': self._get_digit_names(),
@@ -404,6 +410,9 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
                 None, self.auth.ensure_fresh_developer_token)
             developer_token = self.auth.get_developer_token()
             user_token = self.auth.get_user_token()
+            if not developer_token:
+                log.error("Cannot refresh playlists — no developer token")
+                return
             if not user_token:
                 log.error("Cannot refresh playlists — no user token")
                 return
@@ -590,8 +599,34 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
 
     async def _handle_developer_token(self, request):
         """Return the developer token for MusicKit JS."""
+        if not self.auth.developer_token_valid:
+            # First setup on a fresh device, or the startup fetch failed:
+            # try again now rather than hand MusicKit nothing.
+            await asyncio.get_running_loop().run_in_executor(
+                None, self.auth.ensure_fresh_developer_token)
+        if not self.auth.get_developer_token():
+            return web.json_response(
+                {'error': 'No Apple Music developer token — check the '
+                          'device has internet access'},
+                status=503, headers=self._cors_headers())
         return web.json_response(
             {'token': self.auth.get_developer_token()},
+            headers=self._cors_headers())
+
+    async def _handle_set_developer_token(self, request):
+        """Save the owner's own developer token from the setup page; an
+        empty one goes back to fetching from Music Assistant."""
+        try:
+            data = await request.json()
+        except Exception:
+            return web.Response(text='Bad request', status=400)
+        reason = await asyncio.get_running_loop().run_in_executor(
+            None, self.auth.set_own_developer_token, data.get('token', ''))
+        if reason:
+            return web.json_response({'error': reason}, status=400,
+                                     headers=self._cors_headers())
+        return web.json_response(
+            {'status': 'ok', 'source': developer_token_source()},
             headers=self._cors_headers())
 
     async def _handle_setup(self, request):
@@ -603,6 +638,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
                 if is_reconnect else
                 "Tap the button below to authorize BeoSound 5c to access your Apple Music library.")
         button_label = "Reconnect to Apple Music" if is_reconnect else "Connect to Apple Music"
+
+        own_token_desc = {
+            'env': "This device uses the developer token set in APPLE_MUSIC_DEV_TOKEN "
+                   "(secrets.env), which takes precedence over anything saved here.",
+            'user': "This device uses your own developer token.",
+        }.get(developer_token_source(),
+              "By default this device fetches a developer token from the "
+              "Music Assistant project. If you have an Apple Developer account, "
+              "you can paste a MusicKit developer token of your own instead.")
 
         # The developer token endpoint URL for MusicKit JS
         local_ip = _get_local_ip()
@@ -648,6 +692,16 @@ a{{color:#999;text-decoration:underline}}a:hover{{color:#fff}}
         <div id="status" class="status">Loading MusicKit...</div>
     </div>
 </div>
+<details class="step" id="own-token">
+    <summary class="step-title" style="cursor:pointer">Advanced: your own developer token</summary>
+    <div class="step-content" style="margin-left:0">
+        <p>{own_token_desc}</p>
+        <p>Leave it empty and save to go back to fetching one automatically.</p>
+        <textarea id="own-token-input" rows="4" style="width:100%;background:#000;color:#fff;border:1px solid #333;border-radius:4px;padding:8px;font-family:monospace;font-size:12px" placeholder="eyJhbGciOiJFUzI1NiIs..."></textarea>
+        <button id="own-token-btn" class="submit-btn">Save token</button>
+        <div id="own-token-status" class="status"></div>
+    </div>
+</details>
 </div>
 <div id="ok-container" class="ok-container">
     <div class="ok">&#10003;</div>
@@ -670,7 +724,8 @@ document.addEventListener('musickitloaded', async () => {{
     try {{
         // Fetch developer token from our service
         const resp = await fetch(BASE_URL + '/developer-token');
-        const {{ token }} = await resp.json();
+        const {{ token, error }} = await resp.json();
+        if (!token) throw new Error(error || 'no developer token');
 
         await MusicKit.configure({{
             developerToken: token,
@@ -685,6 +740,28 @@ document.addEventListener('musickitloaded', async () => {{
     }} catch (e) {{
         statusEl.textContent = 'Error: ' + e.message;
         console.error('MusicKit configure error:', e);
+    }}
+}});
+
+document.getElementById('own-token-btn').addEventListener('click', async () => {{
+    const btn = document.getElementById('own-token-btn');
+    const st = document.getElementById('own-token-status');
+    btn.disabled = true;
+    st.textContent = 'Checking with Apple...';
+    st.classList.add('show');
+    try {{
+        const resp = await fetch(BASE_URL + '/developer-token', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ token: document.getElementById('own-token-input').value }}),
+        }});
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(res.error || resp.status);
+        st.textContent = 'Saved. Reloading...';
+        setTimeout(() => location.reload(), 800);
+    }} catch (e) {{
+        st.textContent = 'Not saved: ' + e.message;
+        btn.disabled = false;
     }}
 }});
 

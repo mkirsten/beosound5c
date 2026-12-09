@@ -34,6 +34,9 @@ const AppConfig = {
     // Apple Music source
     appleMusicServiceUrl: 'http://localhost:8774',
 
+    // Audio inputs (record player, line-in, ...)
+    audioInputServiceUrl: 'http://localhost:8783',
+
     // AirPlay source (shairport-sync bridge)
     airplayServiceUrl: 'http://localhost:8782',
 

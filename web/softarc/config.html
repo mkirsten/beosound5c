@@ -1749,27 +1749,29 @@ function pickPlayer(ip, name) {
 }
 
 async function discoverHA(event) {
+    // Asks the device to look, from where its services will talk to HA.
+    // Probing homeassistant.local from this page was a cross-origin fetch
+    // that HA's CORS policy blocks, so it never found anything.
     const btn = event.currentTarget;
-    btn.textContent = 'Checking...'; btn.disabled = true;
-    const candidates = ['homeassistant.local', 'ha.local', 'hass.local'];
-    for (const host of candidates) {
-        try {
-            const resp = await fetch(`http://${host}:8123/api/`, { signal: AbortSignal.timeout(2500) });
-            if ([200, 401, 403].includes(resp.status)) {
-                const url = `http://${host}:8123`;
-                document.getElementById('cfg-ha-url').value = url;
-                const wh = document.getElementById('cfg-ha-webhook');
-                if (!wh.value) wh.value = `${url}/api/webhook/beosound5c`;
-                const link = document.getElementById('cfg-ha-token-link');
-                if (link) link.href = url.replace(/\/$/, '') + '/profile';
-                btn.textContent = 'Found ✓'; btn.className = 'btn-subtle ok';
-                setTimeout(() => { btn.textContent = 'Discover'; btn.className = 'btn-subtle'; btn.disabled = false; }, 3000);
-                return;
-            }
-        } catch(e) {}
+    btn.textContent = 'Searching...'; btn.disabled = true;
+    const done = (text, cls) => {
+        btn.textContent = text; btn.className = 'btn-subtle ' + cls;
+        setTimeout(() => { btn.textContent = 'Discover'; btn.className = 'btn-subtle'; btn.disabled = false; }, 3000);
+    };
+    try {
+        const resp = await fetch(API + '/discover/ha', { signal: AbortSignal.timeout(28000) });
+        const found = await resp.json();
+        if (!Array.isArray(found) || !found.length) { done('Not found', 'fail'); return; }
+        const url = found[0].url;
+        document.getElementById('cfg-ha-url').value = url;
+        const wh = document.getElementById('cfg-ha-webhook');
+        if (!wh.value) wh.value = `${url}/api/webhook/beosound5c`;
+        const link = document.getElementById('cfg-ha-token-link');
+        if (link) link.href = url.replace(/\/$/, '') + '/profile';
+        done('Found ✓', 'ok');
+    } catch (e) {
+        done('Not found', 'fail');
     }
-    btn.textContent = 'Not found'; btn.className = 'btn-subtle fail';
-    setTimeout(() => { btn.textContent = 'Discover'; btn.className = 'btn-subtle'; btn.disabled = false; }, 3000);
 }
 
 async function testPlayerConn(event) {
@@ -1794,21 +1796,27 @@ async function testPlayerConn(event) {
 }
 
 async function testHAConn(event) {
+    // Tested from the device (see discoverHA): a blank token tests the saved one.
     const btn = event.target;
     const url = document.getElementById('cfg-ha-url')?.value?.trim();
     if (!url) { btn.textContent = 'No URL'; return; }
-    const token = document.getElementById('cfg-ha-token')?.value?.trim();
+    const token = document.getElementById('cfg-ha-token')?.value?.trim() || '';
     btn.textContent = 'Testing...';
     try {
-        const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-        const resp = await fetch(`${url}/api/`, { headers, signal: AbortSignal.timeout(3000) });
-        if (resp.status === 200) {
-            btn.textContent = token ? 'Auth OK ✓' : 'Reachable ✓'; btn.className = 'btn-subtle ok';
-        } else if (resp.status === 401) {
-            btn.textContent = 'Bad token'; btn.className = 'btn-subtle fail';
-        } else if (resp.status === 403) {
+        const resp = await fetch(API + '/config/test-ha', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url, token }), signal: AbortSignal.timeout(10000),
+        });
+        const { status, token_used } = await resp.json();
+        if (status === 200) {
+            btn.textContent = token_used ? 'Auth OK ✓' : 'Reachable ✓'; btn.className = 'btn-subtle ok';
+        } else if (status === 401) {
+            btn.textContent = token_used ? 'Bad token' : 'Reachable, no token';
+            btn.className = token_used ? 'btn-subtle fail' : 'btn-subtle ok';
+        } else if (status === 403) {
             btn.textContent = 'Reachable ✓'; btn.className = 'btn-subtle ok';
-        } else { btn.textContent = 'Error ' + resp.status; btn.className = 'btn-subtle fail'; }
+        } else if (status) { btn.textContent = 'Error ' + status; btn.className = 'btn-subtle fail'; }
+        else { btn.textContent = 'Unreachable'; btn.className = 'btn-subtle fail'; }
     } catch(e) { btn.textContent = 'Unreachable'; btn.className = 'btn-subtle fail'; }
     setTimeout(() => { btn.textContent = 'Test'; btn.className = 'btn-subtle'; }, 3000);
 }
@@ -1867,6 +1875,14 @@ function buildConfig() {
         const kn = src.key.replace(/ /g,'_').toLowerCase();
         const toggle = document.getElementById(`cfg-src-${kn}-toggle`);
         const enabled = src.fixed || (toggle && toggle.checked);
+        // Audio inputs have no toggle here: keep their entries, before SYSTEM.
+        if (src.key === 'SYSTEM') {
+            Object.entries((_cfg && _cfg.menu) || {}).forEach(([title, value]) => {
+                const id = typeof value === 'string' ? value
+                    : value?.id || title.toLowerCase().replace(/ /g, '_');
+                if (Object.hasOwn(cfg.audio_inputs || {}, id)) newMenu[title] = value;
+            });
+        }
         if (!enabled) return;
         if (src.isUrl) {
             const url = document.getElementById(`cfg-src-${kn}-url`)?.value?.trim();
