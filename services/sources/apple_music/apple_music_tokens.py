@@ -31,5 +31,18 @@ def load_dev_token():
     return (data or {}).get("developer_token")
 
 
-def save_dev_token(token):
-    return _dev_store.save({"developer_token": token})
+def load_dev_token_source():
+    """'user' for a token the owner entered, 'music_assistant' for a fetched
+    one (files written before this field existed were all fetched)."""
+    data = _dev_store.load()
+    if not data or not data.get("developer_token"):
+        return None
+    return data.get("source", "music_assistant")
+
+
+def save_dev_token(token, source="music_assistant"):
+    return _dev_store.save({"developer_token": token, "source": source})
+
+
+def delete_dev_token():
+    return _dev_store.delete()

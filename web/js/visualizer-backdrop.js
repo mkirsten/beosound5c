@@ -16,8 +16,8 @@
     'use strict';
 
     const FEED = (typeof getServiceUrl === 'function')
-        ? getServiceUrl('visualizerUrl', 8783)
-        : (window.AppConfig?.visualizerUrl || 'http://localhost:8783');
+        ? getServiceUrl('visualizerUrl', 8785)
+        : (window.AppConfig?.visualizerUrl || 'http://localhost:8785');
 
     let canvas = null, ctx = null, parent = null;
     // The track text, copied on top. The canvas covers the whole screen and

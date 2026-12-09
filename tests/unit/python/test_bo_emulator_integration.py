@@ -257,7 +257,7 @@ def test_mozart_poll_reads_playback_state(monkeypatch):
     async def scenario():
         async with mozart_setup(monkeypatch) as (emu, player, _):
             await emu.emu.do_source("tidal")
-            await player._handle_state(await player._get("/playback/state"))
+            await player._apply_state(await player._get("/playback/state"))
             media, reason = _broadcasts(player)[-1]
             assert reason == "track_change"
             assert (media["title"], media["artist"], media["album"]) == ("Moondance", "Van Morrison", "Moondance")
@@ -266,7 +266,7 @@ def test_mozart_poll_reads_playback_state(monkeypatch):
             assert player.fetch_artwork.await_args.args[0] == "http://127.0.0.1:1/moondance.jpg"
 
             await emu.emu.do_pause()
-            await player._handle_state(await player._get("/playback/state"))
+            await player._apply_state(await player._get("/playback/state"))
             media, reason = _broadcasts(player)[-1]
             assert (reason, media["state"]) == ("state_change", "paused")
     asyncio.run(scenario())

@@ -34,6 +34,9 @@ const AppConfig = {
     // Apple Music source
     appleMusicServiceUrl: 'http://localhost:8774',
 
+    // Audio inputs (record player, line-in, ...)
+    audioInputServiceUrl: 'http://localhost:8783',
+
     // AirPlay source (shairport-sync bridge)
     airplayServiceUrl: 'http://localhost:8782',
 
@@ -47,7 +50,7 @@ const AppConfig = {
     jellyfinServiceUrl: 'http://localhost:8781',
 
     // Visualizer feed (audio measurements over WebSocket)
-    visualizerUrl: 'http://localhost:8783',
+    visualizerUrl: 'http://localhost:8785',
 
     // USB file source
     usbServiceUrl: 'http://localhost:8773',

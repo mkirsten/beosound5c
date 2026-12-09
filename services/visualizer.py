@@ -24,7 +24,7 @@ a reboot and a cleared browser profile.
 Config (config.json):
     "visualizer": { "bands": 24 }
 
-Port: 8783
+Port: 8785
 """
 
 import asyncio
