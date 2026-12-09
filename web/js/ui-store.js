@@ -178,7 +178,7 @@ class UIStore {
     addMenuItem(item, afterPath, viewDef) { this.menu.addMenuItem(item, afterPath, viewDef); }
     removeMenuItem(path) { this.menu._currentRoute = this.view.currentRoute; this.menu.removeMenuItem(path); }
 
-    _loadSourceScript(preset) { return this.menu.loadSourceScript(preset); }
+    _loadSourceScript(preset, scriptName) { return this.menu.loadSourceScript(preset, scriptName); }
     _reloadAllSourceIframes() { this.menu.reloadAllSourceIframes(); }
 
     // ── Debug logging ──

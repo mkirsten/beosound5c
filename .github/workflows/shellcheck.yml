@@ -15,32 +15,14 @@ jobs:
   shellcheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install shellcheck
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y shellcheck
 
-      - name: Lint installer and service scripts
-        run: |
-          # -e: severity floor. Style/info findings on 3k lines of existing
-          # bash would be noise; warnings and errors are real bugs (unquoted
-          # expansions, unreachable code, bad test syntax).
-          #
-          # SC1091: sourced files aren't followed (modules source each other
-          #         through variables shellcheck can't resolve).
-          # SC2317: false positives from `set -e` + trap-style helpers.
-          git ls-files '*.sh' 'tools/bs5c-support' > /tmp/scripts.txt
-          printf 'Linting %d scripts\n' "$(wc -l < /tmp/scripts.txt)"
-          xargs -a /tmp/scripts.txt shellcheck \
-            --severity=warning --exclude=SC1091,SC2317 --shell=bash
-
-      - name: Syntax-check every script
-        if: always()
-        run: |
-          fail=0
-          while IFS= read -r f; do
-            bash -n "$f" || { echo "SYNTAX ERROR: $f"; fail=1; }
-          done < <(git ls-files '*.sh' 'tools/bs5c-support')
-          exit "$fail"
+      # Same script the pre-commit/pre-push hooks run, so the hooks catch
+      # anything this would fail on before it is pushed.
+      - name: Lint and syntax-check every script
+        run: ./tests/lint-shell.sh

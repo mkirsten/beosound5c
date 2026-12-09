@@ -74,6 +74,8 @@ class SourceBase:
     port: int = 0
     player: str = "local"    # "local" or "remote" — set via _detect_player()
     action_map: dict = {}
+    command_path: str = "/command"
+    menu_script: str = ""    # web/sources/<this>/view.js, if not named after the id
     manages_queue: bool = False  # True if source manages its own playlist/queue
 
     def _detect_player(self):
@@ -110,12 +112,14 @@ class SourceBase:
         if state not in ("gone",):
             payload.update({
                 "name": self.name,
-                "command_url": source_url(self.port, "/command"),
+                "command_url": source_url(self.port, self.command_path),
                 "menu_preset": self.id,
                 "handles": list(self.action_map.keys()),
                 "player": self.player,
                 "manages_queue": self.manages_queue,
             })
+            if self.menu_script:
+                payload["menu_script"] = self.menu_script
         if navigate:
             payload["navigate"] = True
         if auto_power:

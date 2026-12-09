@@ -36,15 +36,16 @@ rendering. Inline comment in that file points at the upstream source.
 - **License**: Apache 2.0
 - **Compatibility**: Apache 2.0 is compatible with GPL-3.0-or-later.
 
-`services/sources/apple_music/apple_music_auth.py` ships the same pre-built
-Apple Music *developer* token that Music Assistant bundles in its published
-package. It authorises catalogue metadata lookups only; playback and library
-access use the listener's own Apple Music account, obtained through MusicKit JS
-in the browser. The token carries an expiry (`exp`) and the service checks it at
-startup, because an expired developer token 401s every request in a way that
-looks exactly like user-token revocation. Set `APPLE_MUSIC_DEV_TOKEN` in
-`/etc/beosound5c/secrets.env` to supply a fresh token without waiting for a
-release.
+No token is shipped in this repository. On startup the Apple Music service
+fetches the Apple Music *developer* token from the latest Music Assistant
+release package and caches it in `/etc/beosound5c/apple_music_dev_token.json`,
+replacing it a month before it expires; `tools/apple-music-token.py` does the
+same by hand. It authorises catalogue metadata lookups only; playback and
+library access use the listener's own Apple Music account, obtained through
+MusicKit JS in the browser. To use a token of your own instead, set `APPLE_MUSIC_DEV_TOKEN`
+in `/etc/beosound5c/secrets.env`, paste it on the Apple Music setup page, or run
+`tools/apple-music-token.py --set <token>`; a token of your own is never
+replaced by a fetched one.
 
 ## B&O Mozart Open API + other speaker network APIs
 
