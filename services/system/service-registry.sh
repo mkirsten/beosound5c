@@ -32,6 +32,7 @@ ALL_SERVICES=(
     "beo-source-radio.service"
     "beo-source-airplay.service"
     "beo-airplay-out.service"
+    "beo-cast.service"
     "beo-source-inputs.service"
     "beo-ui.service"
     "beo-notify-failure@.service"
@@ -66,6 +67,7 @@ STATUS_SERVICES=(
     "beo-source-radio.service"
     "beo-source-airplay.service"
     "beo-airplay-out.service"
+    "beo-cast.service"
     "beo-source-inputs.service"
     "beo-ui.service"
 )
@@ -100,6 +102,7 @@ SERVICE_DESC["beo-source-airplay.service"]="AirPlay Source (Port 8782)"
 # unconditionally rather than gated like the optional sources.
 SERVICE_DESC["beo-airplay-out.service"]="AirPlay Output (Port 8780)"
 SERVICE_DESC["beo-source-inputs.service"]="Audio Inputs (Port 8783)"
+SERVICE_DESC["beo-cast.service"]="Screen Mirroring (Port 8784)"
 SERVICE_DESC["beo-ui.service"]="Chromium UI Kiosk"
 
 # Optional sources: menu_key|service|emoji|label

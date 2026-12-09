@@ -33,9 +33,12 @@ from router import (
 
 
 class _FakeRequest:
-    def __init__(self, body=None, raise_on_json=False):
+    def __init__(self, body=None, raise_on_json=False, remote="127.0.0.1"):
         self._body = body
         self._raise = raise_on_json
+        # Where the request came from. The default is the device's own
+        # kiosk, which is opened on http://localhost.
+        self.remote = remote
 
     async def json(self):
         if self._raise:
@@ -202,6 +205,36 @@ class TestHandleView:
     def test_invalid_json_returns_400(self, fake_router_instance):
         resp = _run(handle_view(_FakeRequest(raise_on_json=True)))
         assert resp.status == 400
+
+    # active_view decides whether a wheel or Beo4 press is left to the UI,
+    # and those presses happen on the device. A Cast receiver, or any browser
+    # opened at the device's address, is a second screen: it reports its view
+    # like any other copy of the interface, and used to win simply by posting
+    # last. At every cast, because the receiver starts on the menu root.
+
+    def test_a_second_screen_does_not_move_the_active_view(
+        self, fake_router_instance
+    ):
+        _run(handle_view(_FakeRequest({"view": "menu/system"})))
+        resp = _run(handle_view(
+            _FakeRequest({"view": "menu/playing"}, remote="10.0.41.207")))
+        assert fake_router_instance.active_view == "menu/system"
+        assert _body(resp)["status"] == "ignored"
+        assert _body(resp)["active_view"] == "menu/system"
+
+    @pytest.mark.parametrize("remote", ["127.0.0.1", "::1", "::ffff:127.0.0.1"])
+    def test_the_device_is_heard_over_either_stack(
+        self, fake_router_instance, remote
+    ):
+        _run(handle_view(_FakeRequest({"view": "menu/spotify"}, remote=remote)))
+        assert fake_router_instance.active_view == "menu/spotify"
+
+    def test_an_unknown_peer_is_treated_as_a_second_screen(
+        self, fake_router_instance
+    ):
+        fake_router_instance.active_view = "menu/system"
+        _run(handle_view(_FakeRequest({"view": "menu/playing"}, remote=None)))
+        assert fake_router_instance.active_view == "menu/system"
 
 
 # ── handle_output_on / off ───────────────────────────────────────────
