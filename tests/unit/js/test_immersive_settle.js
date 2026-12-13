@@ -84,3 +84,99 @@ describe('full screen after the laser rests', () => {
         assert.equal(s.hidden.length, 0);
     });
 });
+
+// ── Where the artwork lands when it settles ───────────────────────────────
+//
+// settle() reads a rect and writes CSS lengths. Those are the same unit only
+// while js/ui-scale.js is scaling by 1, which is the device and nothing else:
+// on a 16:9 receiver, where the 1024x768 composition is fitted at 0.70,
+// writing the rect straight back shrank the artwork to 70% of itself the
+// instant it came to rest. Measured in the emulator at 960x540, 418.6px
+// across before settling and 294.6px after.
+
+function el(rect, extra = {}) {
+    const classes = new Set();
+    return {
+        style: {},
+        offsetHeight: 0,
+        classList: { add: c => classes.add(c), remove: c => classes.delete(c),
+                     contains: c => classes.has(c), toggle: () => {} },
+        getBoundingClientRect: () => rect,
+        querySelector: () => null,
+        appendChild: c => c,
+        ...extra,
+    };
+}
+
+/** A PLAYING view whose composition is rendered at `scale`. */
+function withArtwork(scale) {
+    const DESIGN_W = 1024;
+    // What the artwork's zoom leaves on screen, at this scale.
+    const art = el({ left: 120 + 49.3 * scale, top: 58.1 * scale,
+                     width: 595.3 * scale, height: 595.3 * scale });
+    const container = el({ left: 120, top: 0, width: DESIGN_W * scale,
+                           height: 768 * scale },
+                         { offsetWidth: DESIGN_W });
+    container.querySelector = (sel) => (sel === '.media-view-artwork' ? art : el({}));
+
+    let now = 0, timers = [], id = 0;
+    const handlers = {};
+    const uiStore = { currentRoute: 'menu/playing', menuVisible: true,
+                      wheelPointerAngle: 180, mediaInfo: { state: 'playing' },
+                      setMenuVisible(v) { this.menuVisible = v; } };
+    const window = { uiStore, AppConfig: { demo: { enabled: false } } };
+    vm.runInContext(SRC, vm.createContext({
+        window, console: { log() {} }, performance: { now: () => now },
+        setTimeout: (fn, ms = 0) => { timers.push({ id: ++id, at: now + ms, fn }); return id; },
+        clearTimeout: (t) => { timers = timers.filter(x => x.id !== t); },
+        requestAnimationFrame: (fn) => { timers.push({ id: ++id, at: now + 16, fn }); return id; },
+        cancelAnimationFrame: (t) => { timers = timers.filter(x => x.id !== t); },
+        document: { readyState: 'complete', getElementById: () => container,
+                    createElement: () => el({}),
+                    addEventListener: (n, f) => { (handlers[n] ||= []).push(f); } },
+    }));
+    const run = (ms) => {
+        const end = now + ms;
+        for (;;) {
+            const t = timers.filter(x => x.at <= end).sort((a, b) => a.at - b.at)[0];
+            if (!t) break;
+            timers = timers.filter(x => x !== t); now = t.at; t.fn();
+        }
+        now = end;
+    };
+    run(300);
+    window.ImmersiveMode.enter();
+    run(2000);                       // past ARTWORK_MS + 50
+    return { art, container, scale, px: (k) => parseFloat(art.style[k]) };
+}
+
+describe('the artwork settles where it already was', () => {
+    for (const [name, scale] of [['the device, 1:1', 1],
+                                 ['a 16:9 receiver, 0.70', 0.703125],
+                                 ['a window larger than the design', 1.3672]]) {
+        it(`does not move or resize it on ${name}`, () => {
+            const s = withArtwork(scale);
+            const was = s.art.getBoundingClientRect();
+            // What the written lengths come to once the composition scales them.
+            assert.ok(Math.abs(s.px('width') * scale - was.width) <= 1,
+                `width ${s.px('width')} * ${scale} should land on ${was.width}`);
+            assert.ok(Math.abs(s.px('height') * scale - was.height) <= 1);
+            assert.ok(Math.abs(s.px('left') * scale + 120 - was.left) <= 1,
+                `left ${s.px('left')} * ${scale} + 120 should land on ${was.left}`);
+            assert.ok(Math.abs(s.px('top') * scale - was.top) <= 1);
+        });
+    }
+
+    it('snaps to whole pixels on the screen, where the grid is', () => {
+        const s = withArtwork(0.703125);
+        const onScreen = s.px('width') * 0.703125;
+        assert.ok(Math.abs(onScreen - Math.round(onScreen)) < 1e-6,
+            `${onScreen} should be a whole pixel on screen`);
+    });
+
+    it('survives a container that has no width yet', () => {
+        const s = withArtwork(1);
+        s.container.offsetWidth = 0;
+        assert.ok(Number.isFinite(s.px('width')));
+    });
+});
