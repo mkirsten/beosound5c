@@ -109,7 +109,15 @@ while true; do
     log_info "Pairing with BeoRemote One..."
     echo -n "  Pairing "
 
-    bluetoothctl pair "$FOUND_MAC" &>/dev/null &
+    # One-shot `bluetoothctl pair` registers no agent, and BlueZ refuses the
+    # remote's pairing confirmation without one. Pipe the commands in instead
+    # (that keeps bluetoothctl's agent) and keep saying yes to its prompts;
+    # a "yes" with no prompt pending is just an ignored invalid command.
+    # The sleep lets its agent register first: commands read before that
+    # run agentless.
+    { sleep 2; echo default-agent; echo "pair $FOUND_MAC"
+      for _ in {1..9}; do sleep 1; echo yes; done; echo quit
+    } | bluetoothctl --agent NoInputNoOutput &>/dev/null &
 
     for _ in {1..10}; do
         echo -n "."

@@ -1510,6 +1510,75 @@ def is_pairable_remote(name: str, info: str) -> bool:
     return any(l.startswith('RSSI:') for l in lines)
 
 
+_ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]|\x01|\x02')
+
+
+async def _bt_pair_with_agent(mac: str, timeout: float = 25.0) -> str:
+    """Pair *mac* from a bluetoothctl session that has a pairing agent.
+
+    One-shot `bluetoothctl pair <mac>` registers no agent, and a BeoRemote
+    One asks to confirm the pairing — with no agent BlueZ refuses it
+    ("No agent available for request type 2"), and pairing only works on a
+    Pi where something else happens to run one. So feed bluetoothctl its
+    commands over stdin (that keeps its agent) and accept every
+    "(yes/no)" prompt it raises while pairing. Returns its output.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        'bluetoothctl', '--agent', 'NoInputNoOutput',
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT)
+
+    def send(line: str):
+        proc.stdin.write(line.encode() + b'\n')
+
+    out = ''
+    answered = 0
+    paired_sent = False
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                chunk = await asyncio.wait_for(
+                    proc.stdout.read(4096), deadline - time.monotonic())
+            except asyncio.TimeoutError:
+                break
+            if not chunk:
+                break
+            out += _ANSI_RE.sub('', chunk.decode(errors='replace'))
+            # bluetoothctl reads stdin before its agent is up; a pair sent
+            # then runs agentless, so wait for it.
+            if not paired_sent and 'Agent registered' in out:
+                send('default-agent')
+                send(f'pair {mac}')
+                await proc.stdin.drain()
+                paired_sent = True
+            # Answer prompts we haven't answered yet (Accept pairing,
+            # Confirm passkey, Authorize service).
+            prompts = out.count('(yes/no)')
+            if prompts > answered:
+                for _ in range(prompts - answered):
+                    send('yes')
+                answered = prompts
+                await proc.stdin.drain()
+            if ('Pairing successful' in out or 'Failed to pair' in out
+                    or 'not available' in out):
+                break
+        send('quit')
+        await proc.stdin.drain()
+        await asyncio.wait_for(proc.wait(), 3)
+    except (asyncio.TimeoutError, ConnectionResetError, BrokenPipeError):
+        pass
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    for line in out.splitlines():
+        if ('Failed to pair' in line or 'Pairing successful' in line
+                or 'not available' in line or 'No agent' in line):
+            logger.info('BT pairing: bluetoothctl: %s', line.strip())
+    return out
+
+
 async def _bt_pairing_status(status: str, message: str):
     global _bt_pairing_message
     _bt_pairing_message = message
@@ -1550,7 +1619,7 @@ async def _run_bt_pairing():
                 'error', 'No remote found — check it shows "Open for pairing" and try again')
             return
         await _bt_pairing_status('progress', f'Found remote {mac}, pairing...')
-        await _bluetoothctl('--timeout', '20', 'pair', mac, timeout=25)
+        await _bt_pair_with_agent(mac)
         if 'Paired: yes' not in await _bluetoothctl('info', mac):
             await _bt_pairing_status('error', 'Pairing failed — try again')
             return
