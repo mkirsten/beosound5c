@@ -38,11 +38,9 @@ toast or an animation phase, can differ for a moment.
 
 ## Setup
 
-```bash
-sudo systemctl enable --now beo-cast
-```
-
-Add the view to the menu in `/etc/beosound5c/config.json`:
+Add the view to the menu in `/etc/beosound5c/config.json`. Saving the
+config (or `sudo install/install.sh update`) then enables and starts
+`beo-cast`; to run it without the view, `sudo systemctl enable --now beo-cast`.
 
 ```json
 "menu": {

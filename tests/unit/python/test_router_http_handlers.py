@@ -217,7 +217,7 @@ class TestHandleView:
     ):
         _run(handle_view(_FakeRequest({"view": "menu/system"})))
         resp = _run(handle_view(
-            _FakeRequest({"view": "menu/playing"}, remote="10.0.41.207")))
+            _FakeRequest({"view": "menu/playing"}, remote="192.0.2.7")))
         assert fake_router_instance.active_view == "menu/system"
         assert _body(resp)["status"] == "ignored"
         assert _body(resp)["active_view"] == "menu/system"
