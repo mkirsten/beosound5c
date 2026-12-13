@@ -1171,12 +1171,36 @@ async def handle_output_on(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "output": "no_adapter"})
 
 
+# The device's own kiosk is opened on http://localhost (services/ui-session.sh),
+# so its reports arrive over loopback and nobody else's do.
+_LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+
 async def handle_view(request: web.Request) -> web.Response:
     try:
         data = await request.json()
     except Exception:
         return web.json_response({"error": "invalid json"}, status=400)
     view = data.get("view")
+
+    # active_view decides one thing: whether a wheel or Beo4 press is left to
+    # the UI instead of going to Home Assistant (see _local_button_views).
+    # Those presses happen on the device, so the view that answers for them is
+    # the one on the device's own screen.
+    #
+    # Any other screen showing the interface reports its view too: the Cast
+    # receiver this branch adds, or simply a browser opened at the device's
+    # address. Whichever posted last used to win, so a second screen landing
+    # on a different view silently rerouted the device's own buttons. It
+    # happens at every cast, because the receiver boots on the menu root
+    # while the device is wherever it was left.
+    #
+    # So a second screen is seen and ignored, rather than asked to behave.
+    if request.remote not in _LOOPBACK:
+        return web.json_response(
+            {"status": "ignored", "reason": "secondary screen",
+             "active_view": router_instance.active_view})
+
     old = router_instance.active_view
     router_instance.active_view = view
     if old != view:
