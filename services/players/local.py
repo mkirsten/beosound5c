@@ -553,6 +553,11 @@ class LocalPlayer(PlayerBase):
             return None
         return int(pos), int(dur)
 
+    async def seek(self, position_ms):
+        if self._active_backend == 'mpv':
+            return await self._mpv_ipc('seek', position_ms / 1000, 'absolute')
+        return await self._librespot.seek(position_ms)
+
     async def fade_volume(self, target: float, duration: float = 0.5):
         """Smoothly fade mpv volume to target (0-100) over duration seconds."""
         if self._active_backend != 'mpv' or not self._process or self._process.poll() is not None:

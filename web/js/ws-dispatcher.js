@@ -112,18 +112,22 @@ function processWebSocketEvent(message) {
 
     switch (type) {
         case 'laser':
+            noteTouch();
             processLaserEvent(data);
             break;
 
         case 'nav':
+            noteTouch();
             handleNavEvent(uiStore, data);
             break;
 
         case 'volume':
+            noteTouch();
             handleVolumeEvent(uiStore, data);
             break;
 
         case 'button':
+            noteTouch();
             handleButtonEvent(uiStore, data);
             break;
 
@@ -151,6 +155,10 @@ function processWebSocketEvent(message) {
 
         case 'volume_update':
             handleVolumeUpdate(data);
+            break;
+
+        case 'display_settings':
+            window.DisplaySettings?.apply(data);
             break;
 
         case 'skip_hint':
@@ -526,6 +534,7 @@ function initMediaWebSocket() {
             // Re-sync volume too — it may have changed while the WS was
             // down, and the initial page-load fetch can race a cold router
             // boot (see fetchVolumeFromRouter in hardware-input.js).
+            window.DisplaySettings?.load();
             if (typeof fetchVolumeFromRouter === 'function') {
                 fetchVolumeFromRouter();
             }
