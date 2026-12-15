@@ -51,6 +51,8 @@ const AppConfig = {
 
     // Screen mirroring to a Google Cast receiver
     castServiceUrl: 'http://localhost:8784',
+    // Visualizer feed (audio measurements over WebSocket)
+    visualizerUrl: 'http://localhost:8785',
 
     // USB file source
     usbServiceUrl: 'http://localhost:8773',
