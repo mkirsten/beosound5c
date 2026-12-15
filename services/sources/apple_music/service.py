@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import ssl
 import sys
 import time
@@ -65,6 +66,16 @@ def _get_local_ip():
         return ip
     except Exception:
         return '127.0.0.1'
+
+
+# A catalog song link Sonos can queue. Library songs that aren't in the
+# Apple Music catalog have no URL, or one built from their library ID
+# (i.xxxx) that Sonos's share-link parser rejects.
+_CATALOG_SONG_RE = re.compile(r'https://music\.apple\.com/\w+/song/[^/]+/\d+$')
+
+
+def _queueable(track: dict) -> bool:
+    return bool(_CATALOG_SONG_RE.match(track.get('url') or ''))
 
 
 class AppleMusicService(DigitPlaylistMixin, SourceBase):
@@ -283,34 +294,22 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
     # -- Playback control --
 
     async def _play_playlist(self, playlist_id, track_index=None):
-        """Start playing a playlist via its Apple Music URL."""
-        # Find the playlist URL
-        url = None
-        track_meta = None
-        for pl in self.playlists:
-            if pl.get('id') == playlist_id:
-                url = pl.get('url')
-                if track_index is not None:
-                    tracks = pl.get('tracks', [])
-                    if 0 <= track_index < len(tracks):
-                        track_meta = tracks[track_index]
-                break
+        """Play a playlist, from the chosen track if one was picked.
 
-        if not url:
-            # User-created playlist — no catalog URL. Fall back to track URL.
-            if track_meta and track_meta.get('url'):
-                log.info("No playlist URL — falling back to track URL")
-                return await self._play_track(track_meta['url'])
-            # No track_index specified — try first track
-            for pl in self.playlists:
-                if pl.get('id') == playlist_id:
-                    tracks = pl.get('tracks', [])
-                    if tracks and tracks[0].get('url'):
-                        log.info("No playlist URL — playing first track")
-                        return await self._play_track(tracks[0]['url'])
-                    break
-            log.warning("No URL for playlist %s — cannot play", playlist_id)
+        A catalog playlist with no track chosen goes to the player as one
+        link. Otherwise (a track was picked, or it's a library playlist with
+        no catalog link) every track is queued individually, so next/prev
+        work and playback carries on past the first song.
+        """
+        pl = next((p for p in self.playlists if p.get('id') == playlist_id), None)
+        if not pl:
+            log.warning("Unknown playlist %s — cannot play", playlist_id)
             return
+        url = pl.get('url')
+        tracks = pl.get('tracks', [])
+        track_meta = None
+        if track_index is not None and 0 <= track_index < len(tracks):
+            track_meta = tracks[track_index]
 
         # Pre-broadcast metadata for instant PLAYING view update
         if track_meta:
@@ -323,18 +322,26 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             )
             log.info("Pre-broadcast metadata for %s", track_meta.get("name", "?"))
 
-        # Play individual track when a specific song is selected
-        if track_meta and track_meta.get('url'):
-            return await self._play_track(track_meta['url'])
-
-        log.info("Play playlist %s (track_index=%s)", playlist_id, track_index)
-        ok = await self.player_play(uri=url)
-        if ok:
-            self.state = "playing"
-            await self.register("playing", auto_power=True)
-            self._start_polling()
+        if url and track_meta is None:
+            log.info("Play playlist %s", playlist_id)
+            ok = await self.player_play(uri=url)
         else:
-            log.error("Player service failed to start playlist")
+            queue = [t['url'] for t in tracks if _queueable(t)]
+            if not queue:
+                log.warning("No playable tracks in playlist %s", playlist_id)
+                return
+            # Start at the chosen track, or the first playable one after it.
+            first = 0 if track_index is None else track_index
+            start = next((t['url'] for t in tracks[first:] if _queueable(t)), queue[0])
+            log.info("Play playlist %s from track %s (%d tracks queued)",
+                     playlist_id, track_index, len(queue))
+            # uri as well, for players that can't take a track queue
+            ok = await self.player_play(uri=start, track_uri=start,
+                                        track_uris=queue)
+        if ok:
+            await self._now_playing()
+        else:
+            log.error("Player service failed to start playlist %s", playlist_id)
             await self._revert_failed_play()
 
     async def _play_track(self, url):
@@ -342,12 +349,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
         log.info("Play track %s", url)
         ok = await self.player_play(uri=url)
         if ok:
-            self.state = "playing"
-            await self.register("playing", auto_power=True)
-            self._start_polling()
+            await self._now_playing()
         else:
             log.error("Player service failed to play track: %s", url)
             await self._revert_failed_play()
+
+    async def _now_playing(self):
+        self.state = "playing"
+        await self.register("playing", auto_power=True)
+        self._start_polling()
 
     async def _revert_failed_play(self):
         """A play command failed — any optimistic pre-broadcast is now wrong.

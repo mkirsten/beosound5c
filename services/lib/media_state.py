@@ -23,6 +23,16 @@ _IDLE_MEDIA = {
 }
 
 
+def _same_track(a: dict, b: dict) -> bool:
+    """True if two media payloads describe the same track."""
+    if a.get("track_id") and b.get("track_id"):
+        return a["track_id"] == b["track_id"]
+    title = (b.get("title") or "").strip().casefold()
+    return bool(title) and \
+        (a.get("title") or "").strip().casefold() == title and \
+        (a.get("artist") or "").strip().casefold() == (b.get("artist") or "").strip().casefold()
+
+
 class MediaState:
     """Single source of truth for media metadata and UI WebSocket clients."""
 
@@ -224,6 +234,14 @@ class MediaState:
         State is cached before the task fires, so late-joining clients get the
         correct value immediately on reconnect.
         """
+        prev = self._state
+        if (prev and not payload.get("artwork") and prev.get("artwork")
+                and _same_track(prev, payload)):
+            # Same track, no cover in this update (the Sonos was too slow to
+            # serve it) — keep the one we have rather than blanking it.
+            payload["artwork"] = prev["artwork"]
+            if prev.get("artwork_size") and not payload.get("artwork_size"):
+                payload["artwork_size"] = prev["artwork_size"]
         self._state = payload
         asyncio.ensure_future(self.push_media(payload, reason))
 

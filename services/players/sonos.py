@@ -54,6 +54,28 @@ def _patched_canonical_uri(self, uri):
 
 AppleMusicShare.canonical_uri = _patched_canonical_uri
 
+
+def share_url(track_uri: str) -> str:
+    """A track reference as a share link ShareLinkPlugin can queue.
+
+    Spotify URIs (spotify:track:ID) become open.spotify.com links; share
+    links (Apple Music, TIDAL, Spotify) pass through untouched.
+    """
+    if track_uri.startswith("spotify:"):
+        return "https://open.spotify.com/" + track_uri[len("spotify:"):].replace(":", "/")
+    return track_uri
+
+
+def track_key(track_uri: str) -> str:
+    """The part of a track reference that shows up in the Sonos track URI:
+    the Spotify ID of spotify:track:ID, the catalog ID that ends an Apple
+    Music / TIDAL share link."""
+    if "://" in track_uri:
+        # Last path segment, then drop any query ("?" can also appear in the
+        # song-name slug before it, so strip it only from the segment).
+        return track_uri.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+    return track_uri.split(":")[-1]
+
 # Ensure services/ is on the path for sibling imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib.active_target import effective_player_ip
@@ -394,8 +416,10 @@ class MediaServer(PlayerBase):
         meta: optional dict with display metadata (title, artist, album,
               artwork_url, track_number) — rendered in Sonos controller UI.
         radio: if True, use x-rincon-mp3radio:// scheme for Sonos streaming.
-        track_uris: list of spotify:track:xxx URIs to queue individually
-                    (used for Liked Songs and other non-playlist collections).
+        track_uris: tracks to queue individually — spotify:track:xxx URIs or
+                    share links (Apple Music / TIDAL song URLs). Used for
+                    Liked Songs, Apple Music library playlists and other
+                    collections Sonos can't queue from one link.
         """
         self._radio_playback = bool(radio)
         if radio:
@@ -405,7 +429,7 @@ class MediaServer(PlayerBase):
             )
             logger.info("Suppressing monitor broadcasts for %.0fs (radio)", USER_ACTION_HORIZON)
         elif track_uri and ":" in track_uri:
-            suppress_id = track_uri.split(":")[-1]
+            suppress_id = track_key(track_uri)
             self._suppress = _SuppressState(
                 until=time.monotonic() + USER_ACTION_HORIZON,
                 expected_track=suppress_id,
@@ -430,7 +454,7 @@ class MediaServer(PlayerBase):
                         if tu == track_uri:
                             start_idx = i
                             break
-                first_url = track_uris[start_idx].replace("spotify:", "https://open.spotify.com/").replace(":", "/")
+                first_url = share_url(track_uris[start_idx])
                 try:
                     await loop.run_in_executor(None, coordinator.pause)
                 except Exception:
@@ -466,8 +490,7 @@ class MediaServer(PlayerBase):
                         if self._queue_backfill_task and not self._queue_backfill_task.done():
                             self._queue_backfill_task.cancel()
                         # Build a single-track share link
-                        track_url = track_uri.replace("spotify:", "https://open.spotify.com/")
-                        track_url = track_url.replace(":", "/")
+                        track_url = share_url(track_uri)
                         try:
                             await loop.run_in_executor(None, coordinator.pause)
                         except Exception:
@@ -836,7 +859,7 @@ class MediaServer(PlayerBase):
             share_link = ShareLinkPlugin(coordinator)
             queued = 0
             for tu in track_uris:
-                track_url = tu.replace("spotify:", "https://open.spotify.com/").replace(":", "/")
+                track_url = share_url(tu)
                 try:
                     await loop.run_in_executor(
                         None, share_link.add_share_link_to_queue, track_url)
@@ -853,7 +876,7 @@ class MediaServer(PlayerBase):
     async def _find_track_in_queue(self, coordinator, track_uri, loop) -> int:
         """Find a Spotify track in the Sonos queue by URI. Returns 0-based index."""
         # Extract Spotify track ID from URI (spotify:track:XXXXX)
-        track_id = track_uri.split(":")[-1] if ":" in track_uri else track_uri
+        track_id = track_key(track_uri)
 
         def _search():
             batch = 50
@@ -1571,7 +1594,15 @@ class MediaServer(PlayerBase):
                     min(POLL_INTERVAL * (2 ** min(consecutive_failures, 6)), 30.0))
 
     async def fetch_media_data(self):
-        """Fetch current media data including artwork."""
+        """Fetch current media data including artwork.
+
+        Returns None if a BS5c command arrived while this was waiting on the
+        speaker: the track it read may already be gone (issue: a slow
+        artwork fetch for the old playlist landed after a new playlist was
+        chosen and replaced it on screen). Callers retry on None, and the
+        retry respects the new play's suppression window.
+        """
+        command_mark = self._last_internal_command
         try:
             loop = asyncio.get_running_loop()
 
@@ -1627,6 +1658,11 @@ class MediaServer(PlayerBase):
                         self._retry_artwork_broadcast(artwork_url,
                                                       self._current_track_id),
                         name="artwork_retry")
+
+            if self._last_internal_command != command_mark:
+                logger.info("Dropping media update for %r: a command arrived "
+                            "while fetching it", track_info.get('title', ''))
+                return None
 
             coordinator = self.sonos_viewer.get_coordinator()
             actual_speaker = self.sonos_viewer.sonos

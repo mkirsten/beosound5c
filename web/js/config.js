@@ -49,6 +49,8 @@ const AppConfig = {
     // Jellyfin source
     jellyfinServiceUrl: 'http://localhost:8781',
 
+    // Screen mirroring to a Google Cast receiver
+    castServiceUrl: 'http://localhost:8784',
     // Visualizer feed (audio measurements over WebSocket)
     visualizerUrl: 'http://localhost:8785',
 

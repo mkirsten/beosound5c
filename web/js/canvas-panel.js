@@ -89,7 +89,10 @@
             stopCycle();
         });
 
-        document.body.appendChild(container);
+        // On the stage, outside the scaled composition, so the panel
+        // covers the screen rather than the 4:3 design box — see
+        // js/ui-scale.js. Falls back to the body without that file.
+        (window.UiScale?.stage?.() || document.body).appendChild(container);
         window.TextMirror?.register(textMirror);
     }
 
@@ -409,6 +412,13 @@
 
         // Sync dot classes when canvas/video URLs arrive asynchronously
         document.addEventListener('bs5c:media-update', function() {
+            if (active) syncTextMirror();
+        });
+
+        // The copy holds screen coordinates, so it goes stale the moment
+        // the screen changes size and the composition is re-fitted under
+        // it. A Cast receiver does resize after its first paint.
+        window.addEventListener('resize', function() {
             if (active) syncTextMirror();
         });
 

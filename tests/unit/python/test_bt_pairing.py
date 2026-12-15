@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -81,7 +82,12 @@ def _run(found_mac, info_after_pair):
     async def fake_broadcast(msg):
         sent.append(json.loads(msg))
 
+    async def fake_pair(mac, timeout=25.0):
+        calls.append(("pair", mac))
+        return ""
+
     with patch.object(beo_input, "_bluetoothctl", side_effect=fake_btctl), \
+         patch.object(beo_input, "_bt_pair_with_agent", side_effect=fake_pair), \
          patch.object(beo_input, "_find_pairable_remote", AsyncMock(return_value=found_mac)), \
          patch.object(beo_input, "broadcast", side_effect=fake_broadcast):
         asyncio.run(beo_input._run_bt_pairing())
@@ -127,3 +133,55 @@ def test_second_request_while_running_does_not_start_another():
     assert first["status"] == "started"
     assert second["status"] == "progress"
     assert n == 1
+
+
+# A stand-in bluetoothctl: registers its agent only when not given a command
+# (like the real one), asks "(yes/no)" while pairing, and logs what it got.
+FAKE_BLUETOOTHCTL = r"""#!/usr/bin/env python3
+import os, sys
+log = open(os.environ["FAKE_BTCTL_LOG"], "a")
+log.write("ARGS " + " ".join(sys.argv[1:]) + "\n")
+oneshot = [a for a in sys.argv[1:] if not a.startswith("-") and a != "NoInputNoOutput"]
+if oneshot:
+    print("No agent available")  # what BlueZ logs: nothing to confirm with
+    sys.exit(1)
+# The real one reads stdin before its agent is up; anything sent that early
+# runs agentless.
+import select, time
+time.sleep(0.3)
+if select.select([sys.stdin], [], [], 0)[0]:
+    log.write("EARLY\n"); log.flush()
+print("Agent registered", flush=True)
+for line in sys.stdin:
+    cmd = line.strip()
+    log.write("CMD " + cmd + "\n"); log.flush()
+    if cmd.startswith("pair "):
+        sys.stdout.write("Attempting to pair with %s\n[agent] Accept pairing (yes/no): " % cmd[5:])
+        sys.stdout.flush()
+        answer = sys.stdin.readline().strip()
+        log.write("ANSWER " + answer + "\n"); log.flush()
+        print("Pairing successful" if answer == "yes"
+              else "Failed to pair: org.bluez.Error.AuthenticationRejected", flush=True)
+    elif cmd == "quit":
+        break
+"""
+
+
+def test_pairing_runs_with_an_agent_and_accepts_the_prompt(tmp_path, monkeypatch):
+    """Issue #28: the remote asks to confirm pairing; one-shot
+    `bluetoothctl pair` has no agent to say yes, so BlueZ refused it."""
+    fake = tmp_path / "bluetoothctl"
+    fake.write_text(FAKE_BLUETOOTHCTL)
+    fake.chmod(0o755)
+    log = tmp_path / "log"
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_BTCTL_LOG", str(log))
+
+    out = asyncio.run(beo_input._bt_pair_with_agent(MAC, timeout=10))
+
+    assert "Pairing successful" in out
+    lines = log.read_text().splitlines()
+    assert lines[0] == "ARGS --agent NoInputNoOutput"
+    assert "EARLY" not in lines
+    assert f"CMD pair {MAC}" in lines
+    assert "ANSWER yes" in lines
