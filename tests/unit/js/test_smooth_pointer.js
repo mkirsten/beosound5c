@@ -13,13 +13,15 @@ const vm = require('node:vm');
 const STEP = 0.5;       // degrees the pointer moves per laser position
 const FRAME = 1000 / 60;
 
-function setup() {
+function setup({ smooth = true } = {}) {
     let now = 0, frame = null;
     const sprite = { style: {} };
     const ctx = vm.createContext({
         console, setTimeout() {}, window: { addEventListener() {} },
         performance: { now: () => now },
         requestAnimationFrame: (fn) => { frame = fn; return 1; },
+        cancelAnimationFrame: () => { frame = null; },
+        AppConfig: { smoothPointer: smooth },
         arcs: { cx: 1147, cy: 387 },
         document: { addEventListener() {}, getElementById: (id) => (id === 'pointerSprite' ? sprite : null) },
     });
@@ -73,5 +75,15 @@ describe('pointer', () => {
         const { store, sweep } = setup();
         const a = sweep(40, 16, 0);
         assert.ok(store.wheelPointerAngle - a.at(-1) < 3);
+    });
+
+    it('jumps with the laser when ui.smooth_pointer is off (the default)', () => {
+        const { store, shown, idle } = setup({ smooth: false });
+        for (let i = 0; i < 5; i++) {
+            store.wheelPointerAngle += STEP;
+            store.updatePointer();
+            assert.equal(shown(), store.wheelPointerAngle);
+            assert.ok(idle(), 'animates although smoothing is off');
+        }
     });
 });

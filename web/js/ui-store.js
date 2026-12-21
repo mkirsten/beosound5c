@@ -206,10 +206,12 @@ class UIStore {
 
     // ── Pointer ──
 
-    // The laser reports about 120 positions, 8 to 10 px apart on the arc. The
-    // pointer moves between them instead of jumping: a critically damped spring
-    // towards the latest one, softer when the steps come slowly. Selection,
-    // clicks and highlight use the laser itself and don't wait for it.
+    // The laser reports about 120 positions, 8 to 10 px apart on the arc. With
+    // ui.smooth_pointer the pointer moves between them instead of jumping: a
+    // critically damped spring towards the latest one, softer when the steps
+    // come slowly. Selection, clicks and highlight use the laser itself and
+    // don't wait for it. Off by default: on a Raspberry Pi the spring can trail
+    // the laser and feel laggy; it is meant for faster hardware.
 
     updatePointer() {
         const mainMenu = document.getElementById('mainMenu');
@@ -223,8 +225,11 @@ class UIStore {
 
         const p = this._pointer ||= { angle: null, speed: 0, frame: null, last: 0, stepAt: 0, interval: 0 };
         const now = performance.now();
-        if (p.angle === null) {
+        const smooth = typeof AppConfig !== 'undefined' && AppConfig.smoothPointer;
+        if (p.angle === null || !smooth) {
+            if (p.frame !== null) { cancelAnimationFrame(p.frame); p.frame = null; }
             p.angle = this.wheelPointerAngle;
+            p.speed = 0;
             this._placePointer();
             return;
         }

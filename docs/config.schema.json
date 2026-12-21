@@ -406,6 +406,18 @@
       "additionalProperties": false
     },
 
+    "ui": {
+      "type": "object",
+      "description": "How the interface on the device's own screen behaves.",
+      "properties": {
+        "smooth_pointer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Move the pointer smoothly between the laser's steps instead of jumping from one to the next. Designed for faster hardware than a Raspberry Pi 5, such as a PC driving the BeoSound 5: on a Pi the pointer can trail the laser and feel laggy."
+        }
+      },
+      "additionalProperties": false
+    },
     "cast": {
       "type": "object",
       "description": "Screen mirroring to a Google Cast receiver (beo-cast). Optional — the CAST view works without this section, and only needs it to remember a receiver or to start on boot.",
