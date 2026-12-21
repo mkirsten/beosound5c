@@ -1,12 +1,8 @@
-"""PC2 volume: absolute 0xEB levels on known firmware, steps otherwise."""
-import sys
-from pathlib import Path
-
+"""PC2 volume: absolute 0xEB levels for BeoLab 5 on known firmware, steps
+otherwise."""
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "services"))
-
-import masterlink  # noqa: E402
+masterlink = pytest.importorskip("masterlink")   # needs pyusb
 
 FW_236 = [0x60, 0x05, 0x49, 0x02, 0x36, 0x01, 0x04, 0x61]   # as sent by the board
 
@@ -24,7 +20,8 @@ def pc2(monkeypatch):
 
 
 @pytest.fixture
-def known(pc2):
+def known(pc2, monkeypatch):
+    monkeypatch.setattr(masterlink, "SPEAKER_TYPE", "beolab5")
     pc2._process_usb_frame(FW_236)
     return pc2
 
@@ -87,6 +84,15 @@ def test_unknown_firmware_is_stepped(pc2, frame):
     if frame:
         pc2._process_usb_frame(frame)
     pc2.set_volume(32)
+    pc2.set_volume(32)
+    pc2.set_volume(31)
+    assert pc2.sent == [[0xEB, 0x80], [0xEB, 0x80], [0xEB, 0x81]]
+
+
+@pytest.mark.parametrize("speaker_type", ["", "beolab18"])
+def test_known_firmware_is_stepped_without_beolab5(pc2, monkeypatch, speaker_type):
+    monkeypatch.setattr(masterlink, "SPEAKER_TYPE", speaker_type)
+    pc2._process_usb_frame(FW_236)
     pc2.set_volume(32)
     pc2.set_volume(31)
     assert pc2.sent == [[0xEB, 0x80], [0xEB, 0x80], [0xEB, 0x81]]

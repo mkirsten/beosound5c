@@ -72,7 +72,8 @@ MIXER_PORT = int(os.getenv('MIXER_PORT', '8768'))
 
 # Volume — the PC2 0xE3 command sets volume as an absolute byte (0-127).
 # 0xEB steps increment/decrement by 1 in the same scale; firmware listed in
-# ABSOLUTE_VOLUME_FIRMWARE also takes an absolute level (see set_volume).
+# ABSOLUTE_VOLUME_FIRMWARE also takes an absolute level, used for BeoLab 5
+# only (see set_volume).
 # Device echoes actual volume via message types 0x03/0x1D at byte[3] & 0x7F.
 VOL_MAX = int(cfg("volume", "max", default=70))
 VOL_DEFAULT = int(cfg("volume", "default", default=30))
@@ -1078,7 +1079,7 @@ class PC2Device:
         if self._pl_data:
             self._pl_data.set_volume(target)
         with self._vol_lock:
-            if self._firmware in self.ABSOLUTE_VOLUME_FIRMWARE:
+            if self._absolute_volume():
                 target = min(target, self.ABSOLUTE_VOLUME_LIMIT)
                 self._write_volume(target)
             elif not self._step_volume(target):
@@ -1088,6 +1089,13 @@ class PC2Device:
             self.mixer_state['volume'] = target
             self.mixer_state['volume_confirmed'] = target
         logger.info("Volume set to %d", target)
+
+    def _absolute_volume(self):
+        """Absolute 0xEB levels only for BeoLab 5 (volume.speaker_type) on
+        known firmware: other PowerLink setups keep the stepped volume until
+        the absolute one has been tested more widely."""
+        return (SPEAKER_TYPE == "beolab5"
+                and self._firmware in self.ABSOLUTE_VOLUME_FIRMWARE)
 
     def _write_volume(self, target):
         """Send absolute levels: down in one message, up in small jumps."""
