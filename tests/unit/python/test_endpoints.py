@@ -83,6 +83,7 @@ class TestConstants:
         assert E.ROUTER_PLAYBACK_OVERRIDE == "http://localhost:8770/router/playback_override"
         assert E.ROUTER_OUTPUT_ON == "http://localhost:8770/router/output/on"
         assert E.ROUTER_OUTPUT_OFF == "http://localhost:8770/router/output/off"
+        assert E.ROUTER_PAUSE_LOCAL == "http://localhost:8770/router/pause_local"
 
     def test_source_command_constants(self):
         assert E.SPOTIFY_COMMAND == "http://localhost:8771/command"

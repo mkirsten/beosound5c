@@ -105,7 +105,6 @@ class EventRouter:
         self._handle_video: bool = False
         self._last_activity: float = time.monotonic()
         self._standby_dispatched: bool = False
-        self._off_event_at: float = float("-inf")  # last off/alloff event
         self._background_tasks = BackgroundTaskSet(logger, label="router")
         self._latest_action_ts: float = 0.0
         self._canvas_generation: int = 0
@@ -286,18 +285,19 @@ class EventRouter:
         return (source is not None and source.player == "local"
                 and source.state == "playing")
 
-    def pause_for_output_off(self):
-        """Screen and speakers off (short press on power): don't leave the
-        music running unheard. A network player pauses in its own power_off.
-        An off event gets here too (via screen_off) but has already sent
-        "stop", and for some sources "pause" is a toggle that could start
-        them again."""
-        if (self._is_local_source_playing()
-                and time.monotonic() - self._off_event_at > 5):
+    def pause_local_source(self) -> bool:
+        """Short press on the standby button: the screen and speakers go
+        off, so don't leave music playing here unheard. A network player
+        pauses in its own power_off. Only the button asks for this, not
+        /router/output/off: an off event has already sent "stop", and for
+        some sources "pause" is a toggle that could start them again."""
+        if self._is_local_source_playing():
             self._spawn(
                 self._forward_to_source(self.registry.active_source,
                                         {"action": "pause"}),
-                name="output_off_pause")
+                name="standby_press_pause")
+            return True
+        return False
 
     # ── Auto-standby ──
 
@@ -628,7 +628,6 @@ class EventRouter:
         # carry — is_local only covers Audio/Video, so accept All here.
         if action in ("off", "alloff") and (is_local or device_type == "All"):
             logger.info("-> standby (%s)", action)
-            self._off_event_at = time.monotonic()
             self._spawn(self._player_stop(), name="off_stop")
             # Also stop the active source directly.  The player-service
             # stop above only covers playback going through the player on
@@ -1181,8 +1180,12 @@ async def handle_tone(request: web.Request) -> web.Response:
     return web.json_response({"supported": True, "applied": body, **result})
 
 
+async def handle_pause_local(request: web.Request) -> web.Response:
+    paused = router_instance.pause_local_source()
+    return web.json_response({"status": "ok", "paused": paused})
+
+
 async def handle_output_off(request: web.Request) -> web.Response:
-    router_instance.pause_for_output_off()
     if router_instance._volume:
         await router_instance._volume.power_off()
         logger.info("Output powered off via /output/off")
@@ -1478,6 +1481,7 @@ def create_app() -> web.Application:
     app.router.add_post("/router/tone", handle_tone)
     app.router.add_post("/router/playback_override", handle_playback_override)
     app.router.add_post("/router/output/off", handle_output_off)
+    app.router.add_post("/router/pause_local", handle_pause_local)
     app.router.add_post("/router/output/on", handle_output_on)
     app.router.add_post("/router/resync", handle_resync)
     app.router.add_post("/router/target/reload", handle_target_reload)
