@@ -150,6 +150,16 @@ class EventRouter:
             playing_idx = next((i for i, e in enumerate(items) if e["id"] == "playing"), -1)
             items.insert(playing_idx + 1, join_entry)
 
+        # BeoLab 5 on PowerLink can play S/PDIF or the analog PowerLink audio
+        # (masterlink.py /mixer/input), so only that setup gets an INPUT entry.
+        if (str(cfg("volume", "type", default="")).lower() == "powerlink"
+                and str(cfg("volume", "speaker_type", default="")).lower() == "beolab5"
+                and not any(i["id"] == "speaker_input" for i in items)):
+            input_entry = {"id": "speaker_input", "title": "INPUT",
+                           "config": {"url": "softarc/speaker_input.html"}}
+            system_idx = next((i for i, e in enumerate(items) if e["id"] == "system"), len(items))
+            items.insert(system_idx, input_entry)
+
         for item in items:
             if "url" in item["config"]:
                 pass
