@@ -274,6 +274,7 @@ run_system_setup() {
     install_system_packages
     install_python_packages
     install_udev_rules
+    bash "$SCRIPT_ROOT/install/modules/logind-power-keys.sh" || true
     configure_user_groups
     configure_boot
     setup_audio_hat
@@ -335,6 +336,9 @@ case "$SUBCOMMAND" in
             # Undo the guest Samba share older installs created (no-op after
             # the first run) — see install/modules/samba-cleanup.sh.
             bash "$INSTALL_DIR/install/modules/samba-cleanup.sh" || true
+            # Keep a remote's power key from shutting the Pi down — see
+            # install/modules/logind-power-keys.sh.
+            bash "$INSTALL_DIR/install/modules/logind-power-keys.sh" || true
         fi
         ;;
 

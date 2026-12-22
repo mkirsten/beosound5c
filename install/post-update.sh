@@ -302,6 +302,12 @@ if [ -x "$BASE_DIR/install/modules/samba-cleanup.sh" ]; then
     bash "$BASE_DIR/install/modules/samba-cleanup.sh" || log "samba cleanup failed (non-fatal)"
 fi
 
+# ── Keep a remote's power key from shutting the Pi down ─────────────────────
+# See install/modules/logind-power-keys.sh — no-op once it has run.
+if [ -x "$BASE_DIR/install/modules/logind-power-keys.sh" ]; then
+    bash "$BASE_DIR/install/modules/logind-power-keys.sh" || log "logind power-key setup failed (non-fatal)"
+fi
+
 # ── Restart services ─────────────────────────────────────────────────────────
 # Runs in a transient systemd unit, NOT in this process: the OTA updater
 # calls us from inside beo-input, whose cgroup we share, so we would be

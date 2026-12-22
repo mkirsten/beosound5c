@@ -77,6 +77,10 @@ const AppConfig = {
     // its own set from the demo config.
     cameras: [],
 
+    // Pointer moves smoothly between the laser's steps (config: ui.smooth_pointer).
+    // Off by default: designed for faster hardware than a Raspberry Pi 5.
+    smoothPointer: false,
+
     // Debug settings
     debug: {
         enabled: false,
@@ -99,6 +103,7 @@ const AppConfig = {
         if (config.home_assistant) {
             if (config.home_assistant.url) AppConfig.homeAssistant.url = config.home_assistant.url;
         }
+        if (config.ui && config.ui.smooth_pointer === true) AppConfig.smoothPointer = true;
         if (Array.isArray(config.cameras) && config.cameras.length) {
             AppConfig.cameras = config.cameras;
         }
