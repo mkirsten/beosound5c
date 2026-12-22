@@ -274,6 +274,31 @@ class EventRouter:
             pass
         return False
 
+    def _is_local_source_playing(self) -> bool:
+        """True if the active source is playing through this device's output.
+
+        The player service can't see all of that sound, e.g. a source with its
+        own pipeline. A network player is its own authority, so
+        sources playing on one don't count here.
+        """
+        source = self.registry.active_source
+        return (source is not None and source.player == "local"
+                and source.state == "playing")
+
+    def pause_local_source(self) -> bool:
+        """Short press on the standby button: the screen and speakers go
+        off, so don't leave music playing here unheard. A network player
+        pauses in its own power_off. Only the button asks for this, not
+        /router/output/off: an off event has already sent "stop", and for
+        some sources "pause" is a toggle that could start them again."""
+        if self._is_local_source_playing():
+            self._spawn(
+                self._forward_to_source(self.registry.active_source,
+                                        {"action": "pause"}),
+                name="standby_press_pause")
+            return True
+        return False
+
     # ── Auto-standby ──
 
     # Re-check at least this often once the timeout has passed (e.g. while
@@ -301,7 +326,7 @@ class EventRouter:
                 idle_min = (time.monotonic() - self._last_activity) / 60
                 if idle_min < timeout_min:
                     continue
-                if await self._is_player_active():
+                if self._is_local_source_playing() or await self._is_player_active():
                     self._standby_dispatched = False
                     continue
                 if self._standby_dispatched:
@@ -1155,6 +1180,11 @@ async def handle_tone(request: web.Request) -> web.Response:
     return web.json_response({"supported": True, "applied": body, **result})
 
 
+async def handle_pause_local(request: web.Request) -> web.Response:
+    paused = router_instance.pause_local_source()
+    return web.json_response({"status": "ok", "paused": paused})
+
+
 async def handle_output_off(request: web.Request) -> web.Response:
     if router_instance._volume:
         await router_instance._volume.power_off()
@@ -1451,6 +1481,7 @@ def create_app() -> web.Application:
     app.router.add_post("/router/tone", handle_tone)
     app.router.add_post("/router/playback_override", handle_playback_override)
     app.router.add_post("/router/output/off", handle_output_off)
+    app.router.add_post("/router/pause_local", handle_pause_local)
     app.router.add_post("/router/output/on", handle_output_on)
     app.router.add_post("/router/resync", handle_resync)
     app.router.add_post("/router/target/reload", handle_target_reload)
