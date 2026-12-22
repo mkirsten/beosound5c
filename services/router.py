@@ -580,6 +580,16 @@ class EventRouter:
                 source_by_action, {**payload, "action": "activate", "action_ts": action_ts})
             return
 
+        # 3. MUSIC with no source mapped to it: the BeoRemote One's mode key.
+        # After OFF nothing else wakes the BS5c from the remote unless a
+        # source button is mapped, so MUSIC brings the screen and output back
+        # without starting a source. Falls through, so HA still sees it.
+        if action == "music" and is_local:
+            logger.info("-> music: waking from standby")
+            self._spawn(self._wake_screen(), name="wake_screen")
+            if self._volume and self._volume.is_on_cached() is False:
+                self._spawn(self._volume.power_on(), name="power_on")
+
         # 4. Volume
         if action in ("volup", "voldown") and is_local:
             if action == "volup" and self.volume == 0 and self._pre_mute_vol > 0:

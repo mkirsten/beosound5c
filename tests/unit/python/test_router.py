@@ -299,3 +299,53 @@ class TestSpawnIntegration:
             assert len(router._background_tasks) == 0
 
         asyncio.run(run())
+
+
+class TestMusicKeyWakes:
+    """MUSIC on a BeoRemote One wakes the BS5c from standby (screen + output)
+    without starting a source, unless a source is mapped to that button."""
+
+    def _router(self):
+        router = make_router()
+        router._handle_audio = True
+        router._wake_screen = AsyncMock()
+        router._volume = MagicMock()
+        router._volume.is_on_cached = MagicMock(return_value=False)
+        router._volume.power_on = AsyncMock()
+        router.transport = MagicMock()
+        router.transport.send_event = AsyncMock()
+        router._forward_to_source = AsyncMock()
+        return router
+
+    def _route(self, router, action, device_type="Audio"):
+        async def run():
+            await router.route_event({"action": action, "device_type": device_type})
+            await asyncio.sleep(0.01)  # let spawned tasks run
+        asyncio.run(run())
+
+    def test_music_wakes_screen_and_output(self):
+        router = self._router()
+        self._route(router, "music")
+        router._wake_screen.assert_awaited_once()
+        router._volume.power_on.assert_awaited_once()
+        router._forward_to_source.assert_not_awaited()
+        # Still reaches HA, as before.
+        router.transport.send_event.assert_awaited_once()
+
+    def test_output_already_on_is_left_alone(self):
+        router = self._router()
+        router._volume.is_on_cached.return_value = True
+        self._route(router, "music")
+        router._wake_screen.assert_awaited_once()
+        router._volume.power_on.assert_not_awaited()
+
+    def test_music_for_another_room_does_not_wake(self):
+        router = self._router()
+        router._handle_audio = False
+        self._route(router, "music")
+        router._wake_screen.assert_not_awaited()
+
+    def test_other_keys_do_not_wake(self):
+        router = self._router()
+        self._route(router, "tv", device_type="Audio")
+        router._wake_screen.assert_not_awaited()
