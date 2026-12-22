@@ -12,10 +12,13 @@ Runs on a [Raspberry Pi 5 4GB](https://www.raspberrypi.com/products/raspberry-pi
 
 ### Fresh Install
 
-1. Flash **Raspberry Pi OS Bookworm Lite (64-bit)** using [Raspberry Pi Imager](https://www.raspberrypi.com/software/). Click the settings icon (gear) to enable SSH and set your username/password before writing.
-2. Clone and run the installer:
+New to the Raspberry Pi? The [step-by-step guide](https://beosound5c.com/#install) covers every screen and the common problems.
+
+1. In [Raspberry Pi Imager](https://www.raspberrypi.com/software/), choose **Raspberry Pi OS (other) → Raspberry Pi OS (Legacy, 64-bit) Lite**. That is Bookworm; the version without "Legacy" is newer and not what the installer is written for. Set a hostname, username and password, and enable SSH.
+2. SSH into the Pi (`ssh <user>@<hostname>.local`), then run these there, not on your own computer:
 
 ```bash
+sudo apt update && sudo apt install -y git
 git clone https://github.com/mkirsten/beosound5c.git ~/beosound5c
 cd ~/beosound5c
 sudo ./install/install.sh
@@ -32,18 +35,6 @@ git pull && sudo ./install/install.sh update
 ```
 
 Updates service files, sudoers, and Python packages. No reboot needed unless system packages changed.
-
-## Remote Support
-
-If you need help troubleshooting, you can open a temporary remote support session. Nothing is installed for this up front: the first time you run `bs5c-support`, it asks before fetching [Tailscale](https://tailscale.com/), and no daemon runs until you complete a session with an access key.
-
-```bash
-bs5c-support          # Start session — prompts for an access key
-bs5c-support stop     # End session and disconnect
-bs5c-support status   # Check if a session is active
-```
-
-Ask the developer for an access key, paste it when prompted, and share the displayed Tailscale IP. When you're done, `bs5c-support stop` disconnects and stops the Tailscale daemon.
 
 ## Configuration
 
@@ -76,7 +67,7 @@ talks to. Worth knowing before you install one:
   owned by the service user; the setup UI can write credentials but never reads
   them back.
 - **Don't port-forward it.** None of these ports belong on the public internet.
-  For access from outside, use a VPN or `bs5c-support` (below).
+  For access from outside, use a VPN.
 
 ## Telemetry
 

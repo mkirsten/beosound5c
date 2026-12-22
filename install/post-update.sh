@@ -302,6 +302,11 @@ if [ -x "$BASE_DIR/install/modules/samba-cleanup.sh" ]; then
     bash "$BASE_DIR/install/modules/samba-cleanup.sh" || log "samba cleanup failed (non-fatal)"
 fi
 
+# ── Remove the retired remote-support command ────────────────────────────────
+# Installs up to v0.14.0 put it there. Tailscale itself is left alone: the
+# owner may be using it for their own access.
+rm -f /usr/local/bin/bs5c-support
+
 # ── Keep a remote's power key from shutting the Pi down ─────────────────────
 # See install/modules/logind-power-keys.sh — no-op once it has run.
 if [ -x "$BASE_DIR/install/modules/logind-power-keys.sh" ]; then
