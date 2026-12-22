@@ -284,7 +284,46 @@ class EventRouter:
             pass
         return False
 
+    def _is_local_source_playing(self) -> bool:
+        """True if the active source is playing through this device's output.
+
+        The player service can't see all of that sound, e.g. a source with its
+        own pipeline. A network player is its own authority, so
+        sources playing on one don't count here.
+        """
+        source = self.registry.active_source
+        return (source is not None and source.player == "local"
+                and source.state == "playing")
+
+    def pause_local_source(self) -> bool:
+        """Short press on the standby button: the screen and speakers go
+        off, so don't leave music playing here unheard. A network player
+        pauses in its own power_off. Only the button asks for this, not
+        /router/output/off: an off event has already sent "stop", and for
+        some sources "pause" is a toggle that could start them again."""
+        if self._is_local_source_playing():
+            self._spawn(
+                self._forward_to_source(self.registry.active_source,
+                                        {"action": "pause"}),
+                name="standby_press_pause")
+            return True
+        return False
+
     # ── Auto-standby ──
+
+    # Re-check at least this often once the timeout has passed (e.g. while
+    # something is still playing), so standby follows soon after it stops.
+    STANDBY_RECHECK_S = 60
+
+    @classmethod
+    def _standby_wait(cls, timeout_s: float, idle_s: float) -> float:
+        """Seconds to sleep before the next auto-standby check.
+
+        Wakes when the idle timeout would expire instead of on a fixed
+        10-minute tick, which could leave the device on for up to
+        timeout + 10 min.
+        """
+        return max(cls.STANDBY_RECHECK_S, timeout_s - idle_s)
 
     async def _auto_standby_loop(self):
         timeout_min = int(cfg("auto_standby", "timeout", default=30))
@@ -292,11 +331,12 @@ class EventRouter:
             return
         while True:
             try:
-                await asyncio.sleep(600)  # check every 10 minutes
+                idle_s = time.monotonic() - self._last_activity
+                await asyncio.sleep(self._standby_wait(timeout_min * 60, idle_s))
                 idle_min = (time.monotonic() - self._last_activity) / 60
                 if idle_min < timeout_min:
                     continue
-                if await self._is_player_active():
+                if self._is_local_source_playing() or await self._is_player_active():
                     self._standby_dispatched = False
                     continue
                 if self._standby_dispatched:
@@ -334,7 +374,7 @@ class EventRouter:
                         if resp.status == 200:
                             data = await resp.json()
                             if data.get("resynced"):
-                                resynced.append(source_id)
+                                resynced.extend(data.get("source_ids") or [source_id])
                                 logger.info("Probed %s (port %d) — re-registered", source_id, port)
                             else:
                                 logger.debug("Probed %s (port %d) — nothing to resync", source_id, port)
@@ -549,6 +589,16 @@ class EventRouter:
             await self._forward_to_source(
                 source_by_action, {**payload, "action": "activate", "action_ts": action_ts})
             return
+
+        # 3. MUSIC with no source mapped to it: the BeoRemote One's mode key.
+        # After OFF nothing else wakes the BS5c from the remote unless a
+        # source button is mapped, so MUSIC brings the screen and output back
+        # without starting a source. Falls through, so HA still sees it.
+        if action == "music" and is_local:
+            logger.info("-> music: waking from standby")
+            self._spawn(self._wake_screen(), name="wake_screen")
+            if self._volume and self._volume.is_on_cached() is False:
+                self._spawn(self._volume.power_on(), name="power_on")
 
         # 4. Volume
         if action in ("volup", "voldown") and is_local:
@@ -1061,7 +1111,7 @@ async def handle_source(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid state"}, status=400)
 
     fields = {}
-    for key in ("name", "command_url", "menu_preset", "handles", "navigate",
+    for key in ("name", "command_url", "menu_preset", "menu_script", "handles", "navigate",
                 "player", "auto_power", "action_ts", "manages_queue"):
         if key in data:
             fields[key] = data[key]
@@ -1150,6 +1200,11 @@ async def handle_tone(request: web.Request) -> web.Response:
     return web.json_response({"supported": True, "applied": body, **result})
 
 
+async def handle_pause_local(request: web.Request) -> web.Response:
+    paused = router_instance.pause_local_source()
+    return web.json_response({"status": "ok", "paused": paused})
+
+
 async def handle_output_off(request: web.Request) -> web.Response:
     if router_instance._volume:
         await router_instance._volume.power_off()
@@ -1166,12 +1221,36 @@ async def handle_output_on(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "output": "no_adapter"})
 
 
+# The device's own kiosk is opened on http://localhost (services/ui-session.sh),
+# so its reports arrive over loopback and nobody else's do.
+_LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+
 async def handle_view(request: web.Request) -> web.Response:
     try:
         data = await request.json()
     except Exception:
         return web.json_response({"error": "invalid json"}, status=400)
     view = data.get("view")
+
+    # active_view decides one thing: whether a wheel or Beo4 press is left to
+    # the UI instead of going to Home Assistant (see _local_button_views).
+    # Those presses happen on the device, so the view that answers for them is
+    # the one on the device's own screen.
+    #
+    # Any other screen showing the interface reports its view too: the Cast
+    # receiver this branch adds, or simply a browser opened at the device's
+    # address. Whichever posted last used to win, so a second screen landing
+    # on a different view silently rerouted the device's own buttons. It
+    # happens at every cast, because the receiver boots on the menu root
+    # while the device is wherever it was left.
+    #
+    # So a second screen is seen and ignored, rather than asked to behave.
+    if request.remote not in _LOOPBACK:
+        return web.json_response(
+            {"status": "ignored", "reason": "secondary screen",
+             "active_view": router_instance.active_view})
+
     old = router_instance.active_view
     router_instance.active_view = view
     if old != view:
@@ -1422,6 +1501,7 @@ def create_app() -> web.Application:
     app.router.add_post("/router/tone", handle_tone)
     app.router.add_post("/router/playback_override", handle_playback_override)
     app.router.add_post("/router/output/off", handle_output_off)
+    app.router.add_post("/router/pause_local", handle_pause_local)
     app.router.add_post("/router/output/on", handle_output_on)
     app.router.add_post("/router/resync", handle_resync)
     app.router.add_post("/router/target/reload", handle_target_reload)

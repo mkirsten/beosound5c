@@ -96,11 +96,14 @@ def create_volume_adapter(session: aiohttp.ClientSession) -> VolumeAdapter:
       mixer_port  – masterlink.py mixer HTTP port (default 8768, powerlink only)
     """
     vol_type = infer_volume_type()
-    # Default host: use the active target IP for sonos/bluesound/heos so volume
-    # follows a SPEAKERS "Play here" retarget; otherwise beolab5 controller.
+    player_type = str(cfg("player", "type", default="")).lower()
+    # Default host: when volume goes to the player itself, use the active
+    # target IP so volume follows a SPEAKERS "Play here" retarget. A
+    # different device (e.g. a Sonos Connect feeding a BeoConnect Core's
+    # line in, volume on the Core) needs volume.host set.
     vol_host_default = "beolab5-controller.local"
     if (vol_type in ("sonos", "bluesound", "heos", "wiim", "mozart", "ase")
-            and not cfg("volume", "host")):
+            and vol_type == player_type and not cfg("volume", "host")):
         vol_host_default = effective_player_ip()
     elif vol_type == "powerlink" and not cfg("volume", "host"):
         vol_host_default = "localhost"

@@ -121,6 +121,15 @@ else
     systemctl stop    beo-shairport.service 2>/dev/null || true
 fi
 
+# --- Cast screen mirroring ------------------------------------------------
+# Not a source, so not in OPTIONAL_SOURCES, but the CAST view only works with
+# beo-cast running. Enable it when CAST is in the menu. Never disable it here:
+# it can also run without the view, to cast to a configured receiver at boot.
+if grep -q '"CAST"' "$CONFIG_FILE"; then
+    systemctl enable beo-cast.service 2>/dev/null || true
+    systemctl start  beo-cast.service || OPTIONAL_FAILED+=("beo-cast.service")
+fi
+
 # --- Restart running beo-* services so they pick up the new config -------
 # beo-ui reconnects automatically — skip it.
 # beo-input is restarted LAST because it may host the caller of this script

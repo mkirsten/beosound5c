@@ -25,6 +25,7 @@ from aiohttp import web
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # Sibling imports (this directory)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from spotify_connect import SpotifyUnavailable
 from spotify_auth import SpotifyAuth, RemoteSpotifyAuth, missing_scopes
 from spotify_tokens import load_tokens, save_tokens, delete_tokens
 from pkce import (
@@ -35,7 +36,7 @@ from pkce import (
 )
 
 from lib.config import cfg
-from lib.source_base import SourceBase
+from lib.source_base import _action_ts_ctx, SourceBase
 from lib.digit_playlists import (
     DigitPlaylistMixin,
     DIGIT_SLOTS,
@@ -1025,6 +1026,10 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
 
     async def _poll_loop(self):
         """Poll Spotify for now-playing info while active."""
+        # This task inherits the context of whichever command started it. Its
+        # action_ts must not stick: after any later command the router would
+        # drop everything we post as stale. 0 = use the latest command's.
+        _action_ts_ctx.set(0.0)
         try:
             while self.state in ("playing", "paused"):
                 await self._poll_now_playing()
@@ -1071,6 +1076,10 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         the Web API for state + track and broadcast metadata to the UI."""
         try:
             np = await self._connect.currently_playing()
+        except SpotifyUnavailable as e:
+            # Not the same as "nothing is playing": keep what we know.
+            log.debug("Spotify Connect poll: %s", e)
+            return
         except Exception as e:
             log.warning("Spotify Connect poll error: %s", e)
             return

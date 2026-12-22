@@ -360,7 +360,7 @@ class WiimPlayer(PlayerBase):
                                 consecutive_failures)
                     consecutive_failures = 0
 
-                await self._handle_status(status)
+                await self._apply_status(status)
 
                 # Recompute grouping state here (throttled) so /player/status
                 # stays a cheap cache read (§9).
@@ -377,7 +377,8 @@ class WiimPlayer(PlayerBase):
                 logger.error("Error in WiiM monitoring: %s", e)
             await asyncio.sleep(POLL_INTERVAL)
 
-    async def _handle_status(self, status: dict):
+    async def _apply_status(self, status: dict):
+        # Not "_handle_status": that is PlayerBase's GET /player/status route.
         raw = status.get("status", "stop")
         state = {"play": "playing", "pause": "paused", "loading": "playing"}.get(
             raw, "stopped")

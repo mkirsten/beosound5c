@@ -27,7 +27,7 @@
 
     "menu": {
       "type": "object",
-      "description": "Menu items shown on the main arc. Keys are display labels (uppercase), values are source IDs or source config objects. Order determines arc order. Two views are left out of the default install because they only do something with a matching Home Assistant setup: \"SHOWING\": \"showing\" (what is playing on an Apple TV — needs showing.entity_id) and \"SECURITY\": {\"url\": \"softarc/security.html\"} (camera snapshots — needs security.cameras). Add either by hand once configured.",
+      "description": "Menu items shown on the main arc. Keys are display labels (uppercase), values are source IDs or source config objects. Order determines arc order. Two views are left out of the default install because they only do something with a matching Home Assistant setup: \"SHOWING\": \"showing\" (what is playing on an Apple TV — needs showing.entity_id) and \"SECURITY\": {\"url\": \"softarc/security.html\"} (camera snapshots — needs security.cameras). Add either by hand once configured. \"CAST\": {\"url\": \"softarc/cast.html\"} mirrors this interface to a Google Cast receiver and needs beo-cast running.",
       "additionalProperties": {
         "oneOf": [
           {
@@ -254,6 +254,45 @@
       "additionalProperties": false
     },
 
+    "airplay_output": {
+      "type": "object",
+      "description": "Mirror the BeoSound's audio to AirPlay receivers on the network, in parallel with the normal output. See docs/airplay-output.md.",
+      "properties": {
+        "speakers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Friendly names of AirPlay receivers to mirror to, e.g. [\"Marantz\"]. Matched against the receiver's advertised name, so a changed IP address does not break the mapping. Leave empty (or omit the section) to run no mirrors.",
+          "default": []
+        },
+        "follow_volume": {
+          "type": "boolean",
+          "description": "Track the BeoSound's own volume on the mirrored streams. Turn off to let each receiver keep an independent level.",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "audio_inputs": {
+      "type": "object",
+      "description": "Sound cards and other PipeWire inputs to play as sources, by id. Use the id as a value in \"menu\". Needs player.type \"local\" or \"none\"; see docs/audio-inputs.md.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["device"],
+        "properties": {
+          "name": { "type": "string", "description": "Name shown on the display. Defaults to the id." },
+          "device": { "type": "string", "minLength": 1, "description": "Part of the input's PipeWire node name or description." },
+          "icon": { "type": "string", "description": "Phosphor icon name (without 'ph-' prefix).", "default": "waveform", "examples": ["vinyl-record", "cassette-tape", "television"] },
+          "gain_db": { "type": "number", "minimum": -40, "maximum": 20, "default": 0, "description": "Level adjustment, to match other sources. Positive values can clip." },
+          "silence_db": { "type": "number", "minimum": -110, "maximum": 0, "default": -55, "description": "Average level at or below this counts as silence." },
+          "silence_minutes": { "type": "number", "minimum": 0, "default": 10, "description": "Stop after this much silence; 0 means never. Auto-standby then turns the speakers off." },
+          "max_minutes": { "type": "number", "minimum": 0, "default": 120, "description": "Stop this long after the last use of a button or the wheel, whatever is playing; 0 means never." }
+        },
+        "additionalProperties": false
+      }
+    },
+
     "radio": {
       "type": "object",
       "description": "Internet radio source settings.",
@@ -374,6 +413,48 @@
           "type": "string",
           "description": "Home Assistant media_player entity to monitor.",
           "examples": ["media_player.living_room_apple_tv", "media_player.cinema_appletv"]
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "ui": {
+      "type": "object",
+      "description": "How the interface on the device's own screen behaves.",
+      "properties": {
+        "smooth_pointer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Move the pointer smoothly between the laser's steps instead of jumping from one to the next. Designed for faster hardware than a Raspberry Pi 5, such as a PC driving the BeoSound 5: on a Pi the pointer can trail the laser and feel laggy."
+        }
+      },
+      "additionalProperties": false
+    },
+    "cast": {
+      "type": "object",
+      "description": "Screen mirroring to a Google Cast receiver (beo-cast). Optional — the CAST view works without this section, and only needs it to remember a receiver or to start on boot.",
+      "properties": {
+        "receiver": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Friendly name of the receiver to use by default, exactly as it appears in the Google Home app. Null means pick one in the CAST view each time.",
+          "examples": ["Living Room TV", "Kitchen Display"]
+        },
+        "auto_start": {
+          "type": "boolean",
+          "default": false,
+          "description": "Start mirroring to \"receiver\" when the service starts. A receiver that is asleep at boot is retried, not given up on."
+        },
+        "url": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Page to show instead of this device's own interface. Null uses the UI, which is the point of the feature; set it to put a dashboard on the screen instead.",
+          "examples": ["http://10.0.0.5/softarc/visualizer.html"]
+        },
+        "app_id": {
+          "type": "string",
+          "default": "84912283",
+          "description": "Cast receiver application to launch. The default is DashCast, which loads an arbitrary URL and needs no developer registration. Change it only if you have published a receiver of your own."
         }
       },
       "additionalProperties": false

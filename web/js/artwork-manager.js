@@ -76,6 +76,18 @@ const ArtworkManager = {
         };
         const placeholders = window.Constants?.placeholders || defaultPlaceholders;
 
+        // The view just opened: show artwork we already have at once.
+        const showNow = (src) => {
+            imgElement.style.transition = 'none';
+            imgElement.decoding = 'sync';
+            imgElement.src = src;
+            imgElement.style.opacity = 1;
+            imgElement.offsetHeight;   // apply before the transition is back
+            imgElement.style.transition = '';
+        };
+        const nothingShown = !imgElement._artworkToken
+            && imgElement.getAttribute('src') === (placeholders.blank || defaultPlaceholders.blank);
+
         // Helper to fade in new artwork
         const fadeIn = (src) => {
             if (imgElement.src === src) return; // Already showing this image
@@ -109,7 +121,7 @@ const ArtworkManager = {
 
         // Check cache first
         if (this.cache[artworkUrl] && this.cache[artworkUrl].complete) {
-            fadeIn(this.cache[artworkUrl].src);
+            (nothingShown ? showNow : fadeIn)(this.cache[artworkUrl].src);
             return;
         }
 

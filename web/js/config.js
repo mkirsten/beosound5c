@@ -34,6 +34,9 @@ const AppConfig = {
     // Apple Music source
     appleMusicServiceUrl: 'http://localhost:8774',
 
+    // Audio inputs (record player, line-in, ...)
+    audioInputServiceUrl: 'http://localhost:8783',
+
     // AirPlay source (shairport-sync bridge)
     airplayServiceUrl: 'http://localhost:8782',
 
@@ -45,6 +48,9 @@ const AppConfig = {
 
     // Jellyfin source
     jellyfinServiceUrl: 'http://localhost:8781',
+
+    // Screen mirroring to a Google Cast receiver
+    castServiceUrl: 'http://localhost:8784',
 
     // USB file source
     usbServiceUrl: 'http://localhost:8773',
@@ -74,6 +80,10 @@ const AppConfig = {
     // its own set from the demo config.
     cameras: [],
 
+    // Pointer moves smoothly between the laser's steps (config: ui.smooth_pointer).
+    // Off by default: designed for faster hardware than a Raspberry Pi 5.
+    smoothPointer: false,
+
     // Debug settings
     debug: {
         enabled: false,
@@ -96,6 +106,7 @@ const AppConfig = {
         if (config.home_assistant) {
             if (config.home_assistant.url) AppConfig.homeAssistant.url = config.home_assistant.url;
         }
+        if (config.ui && config.ui.smooth_pointer === true) AppConfig.smoothPointer = true;
         if (Array.isArray(config.cameras) && config.cameras.length) {
             AppConfig.cameras = config.cameras;
         }

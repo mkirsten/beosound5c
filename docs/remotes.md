@@ -21,6 +21,8 @@ Add a `"source"` field to any source in `config.json` (or use the IR trigger fie
 
 If no source mappings are configured, the BS5c still handles volume, off, and power for audio commands — sources are just selected from the on-screen menu instead of the remote.
 
+After OFF, a mapped source button wakes the BS5c and starts that source. On a BeoRemote One, **MUSIC** also wakes it (screen and output back on) without starting anything, as long as no source is mapped to `music`.
+
 ### Audio and Video Master
 
 In B&O systems, each source is classified as Audio or Video. A device that handles a source type is the **audio master** or **video master** for that room. The BS5c auto-detects its role based on your source mappings:

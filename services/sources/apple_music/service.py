@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import ssl
 import sys
 import time
@@ -25,7 +26,7 @@ from aiohttp import web
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # Sibling imports (this directory)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from apple_music_auth import AppleMusicAuth
+from apple_music_auth import AppleMusicAuth, developer_token_source
 from apple_music_tokens import load_tokens, save_tokens, delete_tokens
 
 from lib.config import cfg
@@ -65,6 +66,16 @@ def _get_local_ip():
         return ip
     except Exception:
         return '127.0.0.1'
+
+
+# A catalog song link Sonos can queue. Library songs that aren't in the
+# Apple Music catalog have no URL, or one built from their library ID
+# (i.xxxx) that Sonos's share-link parser rejects.
+_CATALOG_SONG_RE = re.compile(r'https://music\.apple\.com/\w+/song/[^/]+/\d+$')
+
+
+def _queueable(track: dict) -> bool:
+    return bool(_CATALOG_SONG_RE.match(track.get('url') or ''))
 
 
 class AppleMusicService(DigitPlaylistMixin, SourceBase):
@@ -119,11 +130,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             self._load_playlists()
             self._detect_player()
 
-            if self.player == "local":
+            player_type = cfg("player", "type", default="local")
+            if player_type != "sonos":
+                # Apple Music streams are DRM-protected: only a player that
+                # can start Apple Music itself from a link (Sonos ShareLink)
+                # can play them. Browsing still works.
                 log.warning(
-                    "Apple Music is configured but the local player cannot "
-                    "decrypt Apple Music streams. Playback will fail. Use a "
-                    "Sonos (ShareLink) or BlueSound player to play Apple Music.")
+                    "Apple Music can only play on a Sonos player; the "
+                    "configured '%s' player can't start it. Playback will "
+                    "fail.", player_type)
 
             caps = await self.player_capabilities()
             if caps:
@@ -185,6 +200,7 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
         app.router.add_get('/playlists', self._handle_playlists)
         app.router.add_get('/setup', self._handle_setup)
         app.router.add_get('/developer-token', self._handle_developer_token)
+        app.router.add_post('/developer-token', self._handle_set_developer_token)
         app.router.add_post('/callback', self._handle_callback)
         app.router.add_post('/logout', self._handle_logout)
 
@@ -196,6 +212,7 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             'has_credentials': self.auth.is_configured,
             'needs_reauth': self.auth.revoked,
             'developer_token_expired': not self.auth.developer_token_valid,
+            'developer_token_source': developer_token_source(),
             'last_refresh': self._last_refresh_wall.isoformat() if self._last_refresh_wall else None,
             'last_refresh_duration': self._last_refresh_duration,
             'digit_playlists': self._get_digit_names(),
@@ -277,34 +294,22 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
     # -- Playback control --
 
     async def _play_playlist(self, playlist_id, track_index=None):
-        """Start playing a playlist via its Apple Music URL."""
-        # Find the playlist URL
-        url = None
-        track_meta = None
-        for pl in self.playlists:
-            if pl.get('id') == playlist_id:
-                url = pl.get('url')
-                if track_index is not None:
-                    tracks = pl.get('tracks', [])
-                    if 0 <= track_index < len(tracks):
-                        track_meta = tracks[track_index]
-                break
+        """Play a playlist, from the chosen track if one was picked.
 
-        if not url:
-            # User-created playlist — no catalog URL. Fall back to track URL.
-            if track_meta and track_meta.get('url'):
-                log.info("No playlist URL — falling back to track URL")
-                return await self._play_track(track_meta['url'])
-            # No track_index specified — try first track
-            for pl in self.playlists:
-                if pl.get('id') == playlist_id:
-                    tracks = pl.get('tracks', [])
-                    if tracks and tracks[0].get('url'):
-                        log.info("No playlist URL — playing first track")
-                        return await self._play_track(tracks[0]['url'])
-                    break
-            log.warning("No URL for playlist %s — cannot play", playlist_id)
+        A catalog playlist with no track chosen goes to the player as one
+        link. Otherwise (a track was picked, or it's a library playlist with
+        no catalog link) every track is queued individually, so next/prev
+        work and playback carries on past the first song.
+        """
+        pl = next((p for p in self.playlists if p.get('id') == playlist_id), None)
+        if not pl:
+            log.warning("Unknown playlist %s — cannot play", playlist_id)
             return
+        url = pl.get('url')
+        tracks = pl.get('tracks', [])
+        track_meta = None
+        if track_index is not None and 0 <= track_index < len(tracks):
+            track_meta = tracks[track_index]
 
         # Pre-broadcast metadata for instant PLAYING view update
         if track_meta:
@@ -317,18 +322,26 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             )
             log.info("Pre-broadcast metadata for %s", track_meta.get("name", "?"))
 
-        # Play individual track when a specific song is selected
-        if track_meta and track_meta.get('url'):
-            return await self._play_track(track_meta['url'])
-
-        log.info("Play playlist %s (track_index=%s)", playlist_id, track_index)
-        ok = await self.player_play(uri=url)
-        if ok:
-            self.state = "playing"
-            await self.register("playing", auto_power=True)
-            self._start_polling()
+        if url and track_meta is None:
+            log.info("Play playlist %s", playlist_id)
+            ok = await self.player_play(uri=url)
         else:
-            log.error("Player service failed to start playlist")
+            queue = [t['url'] for t in tracks if _queueable(t)]
+            if not queue:
+                log.warning("No playable tracks in playlist %s", playlist_id)
+                return
+            # Start at the chosen track, or the first playable one after it.
+            first = 0 if track_index is None else track_index
+            start = next((t['url'] for t in tracks[first:] if _queueable(t)), queue[0])
+            log.info("Play playlist %s from track %s (%d tracks queued)",
+                     playlist_id, track_index, len(queue))
+            # uri as well, for players that can't take a track queue
+            ok = await self.player_play(uri=start, track_uri=start,
+                                        track_uris=queue)
+        if ok:
+            await self._now_playing()
+        else:
+            log.error("Player service failed to start playlist %s", playlist_id)
             await self._revert_failed_play()
 
     async def _play_track(self, url):
@@ -336,12 +349,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
         log.info("Play track %s", url)
         ok = await self.player_play(uri=url)
         if ok:
-            self.state = "playing"
-            await self.register("playing", auto_power=True)
-            self._start_polling()
+            await self._now_playing()
         else:
             log.error("Player service failed to play track: %s", url)
             await self._revert_failed_play()
+
+    async def _now_playing(self):
+        self.state = "playing"
+        await self.register("playing", auto_power=True)
+        self._start_polling()
 
     async def _revert_failed_play(self):
         """A play command failed — any optimistic pre-broadcast is now wrong.
@@ -404,6 +420,9 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
                 None, self.auth.ensure_fresh_developer_token)
             developer_token = self.auth.get_developer_token()
             user_token = self.auth.get_user_token()
+            if not developer_token:
+                log.error("Cannot refresh playlists — no developer token")
+                return
             if not user_token:
                 log.error("Cannot refresh playlists — no user token")
                 return
@@ -590,8 +609,34 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
 
     async def _handle_developer_token(self, request):
         """Return the developer token for MusicKit JS."""
+        if not self.auth.developer_token_valid:
+            # First setup on a fresh device, or the startup fetch failed:
+            # try again now rather than hand MusicKit nothing.
+            await asyncio.get_running_loop().run_in_executor(
+                None, self.auth.ensure_fresh_developer_token)
+        if not self.auth.get_developer_token():
+            return web.json_response(
+                {'error': 'No Apple Music developer token — check the '
+                          'device has internet access'},
+                status=503, headers=self._cors_headers())
         return web.json_response(
             {'token': self.auth.get_developer_token()},
+            headers=self._cors_headers())
+
+    async def _handle_set_developer_token(self, request):
+        """Save the owner's own developer token from the setup page; an
+        empty one goes back to fetching from Music Assistant."""
+        try:
+            data = await request.json()
+        except Exception:
+            return web.Response(text='Bad request', status=400)
+        reason = await asyncio.get_running_loop().run_in_executor(
+            None, self.auth.set_own_developer_token, data.get('token', ''))
+        if reason:
+            return web.json_response({'error': reason}, status=400,
+                                     headers=self._cors_headers())
+        return web.json_response(
+            {'status': 'ok', 'source': developer_token_source()},
             headers=self._cors_headers())
 
     async def _handle_setup(self, request):
@@ -603,6 +648,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
                 if is_reconnect else
                 "Tap the button below to authorize BeoSound 5c to access your Apple Music library.")
         button_label = "Reconnect to Apple Music" if is_reconnect else "Connect to Apple Music"
+
+        own_token_desc = {
+            'env': "This device uses the developer token set in APPLE_MUSIC_DEV_TOKEN "
+                   "(secrets.env), which takes precedence over anything saved here.",
+            'user': "This device uses your own developer token.",
+        }.get(developer_token_source(),
+              "By default this device fetches a developer token from the "
+              "Music Assistant project. If you have an Apple Developer account, "
+              "you can paste a MusicKit developer token of your own instead.")
 
         # The developer token endpoint URL for MusicKit JS
         local_ip = _get_local_ip()
@@ -648,6 +702,16 @@ a{{color:#999;text-decoration:underline}}a:hover{{color:#fff}}
         <div id="status" class="status">Loading MusicKit...</div>
     </div>
 </div>
+<details class="step" id="own-token">
+    <summary class="step-title" style="cursor:pointer">Advanced: your own developer token</summary>
+    <div class="step-content" style="margin-left:0">
+        <p>{own_token_desc}</p>
+        <p>Leave it empty and save to go back to fetching one automatically.</p>
+        <textarea id="own-token-input" rows="4" style="width:100%;background:#000;color:#fff;border:1px solid #333;border-radius:4px;padding:8px;font-family:monospace;font-size:12px" placeholder="eyJhbGciOiJFUzI1NiIs..."></textarea>
+        <button id="own-token-btn" class="submit-btn">Save token</button>
+        <div id="own-token-status" class="status"></div>
+    </div>
+</details>
 </div>
 <div id="ok-container" class="ok-container">
     <div class="ok">&#10003;</div>
@@ -670,7 +734,8 @@ document.addEventListener('musickitloaded', async () => {{
     try {{
         // Fetch developer token from our service
         const resp = await fetch(BASE_URL + '/developer-token');
-        const {{ token }} = await resp.json();
+        const {{ token, error }} = await resp.json();
+        if (!token) throw new Error(error || 'no developer token');
 
         await MusicKit.configure({{
             developerToken: token,
@@ -685,6 +750,28 @@ document.addEventListener('musickitloaded', async () => {{
     }} catch (e) {{
         statusEl.textContent = 'Error: ' + e.message;
         console.error('MusicKit configure error:', e);
+    }}
+}});
+
+document.getElementById('own-token-btn').addEventListener('click', async () => {{
+    const btn = document.getElementById('own-token-btn');
+    const st = document.getElementById('own-token-status');
+    btn.disabled = true;
+    st.textContent = 'Checking with Apple...';
+    st.classList.add('show');
+    try {{
+        const resp = await fetch(BASE_URL + '/developer-token', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ token: document.getElementById('own-token-input').value }}),
+        }});
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(res.error || resp.status);
+        st.textContent = 'Saved. Reloading...';
+        setTimeout(() => location.reload(), 800);
+    }} catch (e) {{
+        st.textContent = 'Not saved: ' + e.message;
+        btn.disabled = false;
     }}
 }});
 

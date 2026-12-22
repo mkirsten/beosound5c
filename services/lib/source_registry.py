@@ -45,6 +45,7 @@ DEFAULT_SOURCE_PORTS = {
     "jellyfin": 8781,
     "radio": 8779,
     "airplay": 8782,
+    "audio_input": 8783,  # one service for all audio inputs
     "join": 8766,
 }
 
@@ -78,7 +79,7 @@ class Source:
 
     __slots__ = (
         "id", "name", "command_url", "handles", "menu_preset", "player",
-        "_state", "from_config", "visible", "manages_queue",
+        "_state", "from_config", "visible", "manages_queue", "menu_script",
     )
 
     def __init__(self, id: str, handles: set):
@@ -87,6 +88,7 @@ class Source:
         self.command_url = ""
         self.handles = handles
         self.menu_preset = id
+        self.menu_script = ""  # view script shared by several sources
         self.player = "local"
         self._state = "gone"
         self.from_config = False
@@ -102,12 +104,15 @@ class Source:
     # helpers it exposes) so transitions go through ``VALID_TRANSITIONS``.
 
     def to_menu_item(self) -> dict:
-        return {
+        item = {
             "id": self.id,
             "title": self.name,
             "preset": self.menu_preset,
             "dynamic": True,
         }
+        if self.menu_script:
+            item["script"] = self.menu_script
+        return item
 
 
 class SourceRegistry:
@@ -213,7 +218,7 @@ class SourceRegistry:
             source = Source(id, handles)
             self._sources[id] = source
 
-        for key in ("name", "command_url", "menu_preset", "player"):
+        for key in ("name", "command_url", "menu_preset", "menu_script", "player"):
             if key in fields:
                 setattr(source, key, fields[key])
         if "manages_queue" in fields:
@@ -245,6 +250,8 @@ class SourceRegistry:
         if was_new:
             if source.visible not in ("never", "always"):
                 broadcast_data = {"action": "add", "preset": source.menu_preset}
+                if source.menu_script:
+                    broadcast_data["script"] = source.menu_script
                 config_title = router._get_config_title(id)
                 if config_title:
                     broadcast_data["title"] = config_title

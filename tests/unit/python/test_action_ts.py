@@ -145,3 +145,57 @@ class TestTimestampPropagation:
         # Should stamp fresh via time.monotonic(), not reuse the stale
         # ContextVar value we seeded above.
         assert posted_bodies[0]["action_ts"] > baseline
+
+
+class MediaSource(DummySource):
+    """Posts a track change the way a source does after a command."""
+    action_map = {"next": "next"}
+
+    async def handle_command(self, cmd, data):
+        return {"ts_seen": _action_ts_ctx.get()}
+
+
+def _command(src, body):
+    """Drive the real /command route; return the action_ts the source
+    would stamp on the media update that follows."""
+    request = MagicMock()
+    request.headers = {}
+    request.json = AsyncMock(return_value=body)
+
+    async def run():
+        _action_ts_ctx.set(0.0)
+        await src._handle_command_route(request)
+        return _action_ts_ctx.get() or src._action_ts
+
+    return asyncio.run(run())
+
+
+class TestForwardedActionAfterUiCommand:
+    """A command from the source's own UI (e.g. play_playlist from the list
+    view) stamps a fresh action_ts. The router doesn't see it, so the next
+    skip it forwards (wheel, Beo4) carries the router's older activation ts.
+    The source must not go back to it: the router drops media older than
+    the source's last as stale_action_ts, and the screen stops following
+    the music."""
+
+    def test_skip_after_ui_command_is_not_dropped(self):
+        from lib.media_state import MediaState
+        media = MediaState()
+        src = MediaSource()
+        router_ts = time.monotonic() - 100.0    # the router's last activation
+        src._action_ts = router_ts
+
+        ui_ts = _command(src, {"command": "play_playlist"})
+        assert media.validate_update(
+            {"title": "From the list", "_source_id": "test", "_action_ts": ui_ts},
+            "test", router_ts) is None
+
+        skip_ts = _command(src, {"action": "next", "action_ts": router_ts})
+        assert media.validate_update(
+            {"title": "Skipped to", "_source_id": "test", "_action_ts": skip_ts},
+            "test", router_ts) is None
+
+    def test_forwarded_action_newer_wins(self):
+        src = MediaSource()
+        src._action_ts = 100.0
+        assert _command(src, {"action": "next", "action_ts": 500.0}) == 500.0

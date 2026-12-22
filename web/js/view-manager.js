@@ -12,10 +12,34 @@
  *  - this.mediaManager — for setActivePlayingPreset, updateNowPlayingView
  */
 
+// Sources refetch their lists this long after PLAYING opens, not during it.
+const SOURCE_RELOAD_DELAY = 2500;
+
+/**
+ * Move an iframe to another parent. An iframe that is moved with appendChild
+ * starts over: it reloads its page and data on the thread that draws the UI.
+ * moveBefore keeps it running. Older browsers don't have it.
+ */
+function canMoveIframe(iframe, parent) {
+    return !!(parent && typeof parent.moveBefore === 'function'
+        && iframe.isConnected && parent.isConnected);
+}
+
+function moveIframe(iframe, parent) {
+    if (canMoveIframe(iframe, parent)) {
+        try {
+            parent.moveBefore(iframe, null);
+            return;
+        } catch (e) { /* not movable after all */ }
+    }
+    parent.appendChild(iframe);
+}
+
 class ViewManager {
     constructor() {
         this.currentRoute = 'menu/playing';
         this.navigationTimeout = null;
+        this._sourceReloadTimer = null;
         this.menuVisible = true;
         this._previousRoute = null;
 
@@ -51,8 +75,10 @@ class ViewManager {
 
         const isOverlayTransition = path === 'menu/playing' || path === 'menu/showing';
 
+        clearTimeout(this._sourceReloadTimer);
         if (path === 'menu/playing') {
-            this.menuManager.reloadAllSourceIframes();
+            this._sourceReloadTimer = setTimeout(
+                () => this.menuManager.reloadAllSourceIframes(), SOURCE_RELOAD_DELAY);
         }
 
         if (isOverlayTransition) {
@@ -101,7 +127,10 @@ class ViewManager {
         // removed (preload- iframes get rescued below; non-preloaded ones
         // like system-iframe get GCed, but their timers/listeners keep
         // running until GC actually happens — call destroy() synchronously).
+        // Preloaded ones that can be moved alive keep running instead.
+        const preloadContainer = document.getElementById('iframe-preload-container');
         contentArea.querySelectorAll('iframe').forEach(iframe => {
+            if (iframe.id?.startsWith('preload-') && canMoveIframe(iframe, preloadContainer)) return;
             try {
                 const win = iframe.contentWindow;
                 const inst = win?.arcListInstance || win?.arcList;
@@ -125,11 +154,10 @@ class ViewManager {
         });
 
         // Rescue preloaded iframes before replacing content
-        const preloadContainer = document.getElementById('iframe-preload-container');
         if (preloadContainer) {
             contentArea.querySelectorAll('iframe[id^="preload-"]').forEach(iframe => {
                 iframe.style.cssText = 'width:1024px;height:768px;border:none;';
-                preloadContainer.appendChild(iframe);
+                moveIframe(iframe, preloadContainer);
             });
         }
 
@@ -254,8 +282,9 @@ class ViewManager {
 
 if (typeof module !== 'undefined' && module.exports) {
     // Node.js environment (unit tests)
-    module.exports = { ViewManager };
+    module.exports = { ViewManager, moveIframe };
 } else {
     // Browser environment
     window.ViewManager = ViewManager;
+    window.moveIframe = moveIframe;
 }

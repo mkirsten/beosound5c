@@ -85,10 +85,11 @@
   ) &
   WATCHDOG_PID=$!
 
-  # Stop crash recovery loop on SIGTERM (also reap the resolution watchdog —
-  # $WATCHDOG_PID expands when the trap is SET, so it must be assigned above)
+  # Stop crash recovery loop on SIGTERM (also reap the resolution watchdog).
+  # Single quotes: $WATCHDOG_PID expands when the signal arrives; it is
+  # assigned above and never changes.
   STOPPING=0
-  trap "STOPPING=1; kill $WATCHDOG_PID 2>/dev/null; pkill -9 chromium 2>/dev/null; exit 0" SIGTERM SIGINT
+  trap 'STOPPING=1; kill "$WATCHDOG_PID" 2>/dev/null; pkill -9 chromium 2>/dev/null; exit 0' SIGTERM SIGINT
 
   log "X session started, launching Chromium with crash recovery..."
 

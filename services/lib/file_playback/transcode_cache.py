@@ -93,21 +93,33 @@ class TranscodeCache:
 
     async def _transcode(self, input_path, output_path):
         """Run ffmpeg to transcode to the target format (mp3 or flac)."""
-        codec_args = TRANSCODE_CODECS.get(self.target_format, TRANSCODE_CODECS['mp3'])
-        log.info("Transcoding -> %s: %s", self.target_format, Path(input_path).name)
+        fmt = self.target_format if self.target_format in TRANSCODE_CODECS else 'mp3'
+        codec_args = TRANSCODE_CODECS[fmt]
+        log.info("Transcoding -> %s: %s", fmt, Path(input_path).name)
         start = time.monotonic()
+        # ffmpeg writes to a .part file that is renamed into place only once
+        # it has finished. get_or_transcode() serves whatever exists at the
+        # final path, so writing there directly handed a half-written file to
+        # a second request (or to the prefetch of the next track): the player
+        # reached its end after a few seconds and skipped to the next track.
+        # A failed run also left a truncated file that stayed cached.
+        # The .part suffix keeps it out of the *.<fmt> eviction glob; -f
+        # names the format, which ffmpeg can no longer take from the suffix.
+        part_path = f"{output_path}.part"
         proc = await asyncio.create_subprocess_exec(
             'ffmpeg', '-y', '-i', input_path,
-            *codec_args, output_path,
+            *codec_args, '-f', fmt, part_path,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
         _, stderr = await proc.communicate()
         elapsed = time.monotonic() - start
         if proc.returncode == 0:
+            Path(part_path).replace(output_path)
             size = Path(output_path).stat().st_size / (1024 * 1024)
             log.info("Transcoded in %.1fs (%.1fMB): %s", elapsed, size, Path(input_path).name)
         else:
+            Path(part_path).unlink(missing_ok=True)
             log.error("Transcode failed (%d): %s", proc.returncode, stderr.decode()[-200:])
 
     async def _evict_if_needed(self):

@@ -19,6 +19,7 @@ from lib.endpoints import (
     ROUTER_BROADCAST,
     ROUTER_EVENT,
     ROUTER_OUTPUT_OFF,
+    ROUTER_PAUSE_LOCAL,
     ROUTER_TOUCH,
     ROUTER_RESYNC,
 )
@@ -1055,6 +1056,99 @@ async def handle_discover_bno(request):
         return web.json_response([], headers={'Access-Control-Allow-Origin': '*'})
 
 
+async def _ha_api_status(session, url: str, token: str = '') -> int | None:
+    """HTTP status of ``<url>/api/`` (200 = token OK, 401 = HA without a
+    valid token), or None when nothing answers. Self-signed HTTPS is
+    accepted: this only checks reachability, it never sends data on."""
+    headers = {'Authorization': f'Bearer {token}'} if token else {}
+    try:
+        async with session.get(f"{url.rstrip('/')}/api/", headers=headers, ssl=False,
+                               timeout=aiohttp.ClientTimeout(total=4)) as resp:
+            return resp.status
+    except Exception:
+        return None
+
+
+_HA_FALLBACK_HOSTS = ('homeassistant.local', 'homeassistant', 'ha.local', 'hass.local')
+
+
+async def handle_discover_ha(request):
+    """GET /discover/ha — find Home Assistant from the Pi.
+
+    The config page used to probe homeassistant.local from the browser, but
+    that is a cross-origin fetch HA doesn't allow (CORS), so it reported
+    "Not found" for every install. Here HA's own mDNS advert
+    (``_home-assistant._tcp``) is browsed and each candidate URL is checked
+    from the Pi; the usual hostnames are tried when mDNS finds nothing."""
+    cors = {'Access-Control-Allow-Origin': '*'}
+    candidates: list[tuple[str, list[str]]] = []   # (name, urls to try in order)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            'avahi-browse', '-r', '-t', '-p', '_home-assistant._tcp',
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+        seen = set()
+        for line in stdout.decode(errors='replace').splitlines():
+            parts = line.split(';')
+            if len(parts) < 9 or parts[0] != '=' or parts[2] != 'IPv4':
+                continue
+            addr, port = parts[7], parts[8] or '8123'
+            if addr in seen:
+                continue
+            seen.add(addr)
+            txt = _avahi_txt(parts)
+            urls = [u for u in (txt.get('internal_url'), txt.get('base_url')) if u]
+            urls.append(f'http://{addr}:{port}')
+            candidates.append((txt.get('location_name') or parts[3], urls))
+    except FileNotFoundError:
+        logger.debug('avahi-browse not found — HA mDNS discovery unavailable')
+    except Exception as e:   # includes TimeoutError: fall back to hostnames
+        logger.debug('HA mDNS discovery: %s', e)
+    if not candidates:
+        candidates = [(h, [f'http://{h}:8123']) for h in _HA_FALLBACK_HOSTS]
+
+    async def first_reachable(name, urls):
+        for url in dict.fromkeys(urls):
+            if await _ha_api_status(session, url) in (200, 401, 403):
+                return {'name': name, 'url': url.rstrip('/')}
+        return None
+
+    async with aiohttp.ClientSession() as session:
+        results = await asyncio.gather(*(first_reachable(n, u) for n, u in candidates))
+    found, seen_urls = [], set()
+    for r in results:
+        if r and r['url'] not in seen_urls:
+            seen_urls.add(r['url'])
+            found.append(r)
+    logger.info('HA discovery: %s', ', '.join(r['url'] for r in found) or 'nothing found')
+    return web.json_response(found, headers=cors)
+
+
+async def handle_ha_test(request):
+    """POST /config/test-ha {url, token} — check HA from the Pi, which is where the
+    services will talk to it from (a browser fetch is blocked by CORS).
+    A blank token means the one already saved in secrets.env."""
+    if not request_origin_ok(request):
+        return _forbidden_cross_origin(request, 'POST /config/test-ha')
+    cors = _cors_headers(request)
+    if request.method == 'OPTIONS':
+        return web.Response(headers={**cors,
+                                     'Access-Control-Allow-Methods': 'POST, OPTIONS',
+                                     'Access-Control-Allow-Headers': 'Content-Type'})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    url = (body.get('url') or '').strip()
+    if not re.match(r'^https?://', url):
+        return web.json_response({'status': None, 'error': 'bad url'}, status=400, headers=cors)
+    token = (body.get('token') or '').strip() or os.getenv('HA_TOKEN', '')
+    async with aiohttp.ClientSession() as session:
+        status = await _ha_api_status(session, url, token)
+    return web.json_response({'status': status, 'token_used': bool(token)}, headers=cors)
+
+
 SECRETS_PATH = '/etc/beosound5c/secrets.env'
 
 
@@ -1417,6 +1511,75 @@ def is_pairable_remote(name: str, info: str) -> bool:
     return any(l.startswith('RSSI:') for l in lines)
 
 
+_ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]|\x01|\x02')
+
+
+async def _bt_pair_with_agent(mac: str, timeout: float = 25.0) -> str:
+    """Pair *mac* from a bluetoothctl session that has a pairing agent.
+
+    One-shot `bluetoothctl pair <mac>` registers no agent, and a BeoRemote
+    One asks to confirm the pairing — with no agent BlueZ refuses it
+    ("No agent available for request type 2"), and pairing only works on a
+    Pi where something else happens to run one. So feed bluetoothctl its
+    commands over stdin (that keeps its agent) and accept every
+    "(yes/no)" prompt it raises while pairing. Returns its output.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        'bluetoothctl', '--agent', 'NoInputNoOutput',
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT)
+
+    def send(line: str):
+        proc.stdin.write(line.encode() + b'\n')
+
+    out = ''
+    answered = 0
+    paired_sent = False
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                chunk = await asyncio.wait_for(
+                    proc.stdout.read(4096), deadline - time.monotonic())
+            except asyncio.TimeoutError:
+                break
+            if not chunk:
+                break
+            out += _ANSI_RE.sub('', chunk.decode(errors='replace'))
+            # bluetoothctl reads stdin before its agent is up; a pair sent
+            # then runs agentless, so wait for it.
+            if not paired_sent and 'Agent registered' in out:
+                send('default-agent')
+                send(f'pair {mac}')
+                await proc.stdin.drain()
+                paired_sent = True
+            # Answer prompts we haven't answered yet (Accept pairing,
+            # Confirm passkey, Authorize service).
+            prompts = out.count('(yes/no)')
+            if prompts > answered:
+                for _ in range(prompts - answered):
+                    send('yes')
+                answered = prompts
+                await proc.stdin.drain()
+            if ('Pairing successful' in out or 'Failed to pair' in out
+                    or 'not available' in out):
+                break
+        send('quit')
+        await proc.stdin.drain()
+        await asyncio.wait_for(proc.wait(), 3)
+    except (asyncio.TimeoutError, ConnectionResetError, BrokenPipeError):
+        pass
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    for line in out.splitlines():
+        if ('Failed to pair' in line or 'Pairing successful' in line
+                or 'not available' in line or 'No agent' in line):
+            logger.info('BT pairing: bluetoothctl: %s', line.strip())
+    return out
+
+
 async def _bt_pairing_status(status: str, message: str):
     global _bt_pairing_message
     _bt_pairing_message = message
@@ -1457,7 +1620,7 @@ async def _run_bt_pairing():
                 'error', 'No remote found — check it shows "Open for pairing" and try again')
             return
         await _bt_pairing_status('progress', f'Found remote {mac}, pairing...')
-        await _bluetoothctl('--timeout', '20', 'pair', mac, timeout=25)
+        await _bt_pair_with_agent(mac)
         if 'Paired: yes' not in await _bluetoothctl('info', mac):
             await _bt_pairing_status('error', 'Pairing failed — try again')
             return
@@ -1542,7 +1705,8 @@ _ALLOWED_SERVICES = {
     'beo-player-sonos', 'beo-player-bluesound', 'beo-player-local',
     'beo-source-cd', 'beo-source-spotify', 'beo-source-plex', 'beo-source-radio',
     'beo-source-usb', 'beo-source-news', 'beo-source-tidal', 'beo-source-apple-music',
-    'beo-source-jellyfin', 'beo-source-airplay',
+    'beo-source-jellyfin', 'beo-source-airplay', 'beo-airplay-out',
+    'beo-source-inputs', 'beo-cast',
     'beo-librespot', 'beo-shairport', 'beo-health', 'beo-beo6',
 }
 
@@ -2466,11 +2630,11 @@ def parse_report(rep: list, loop=None):
                 logger.info("Power button action triggered")
                 toggle_backlight()
                 do_click()
-                # Power off speakers when screen turns off (speakers power on via playback)
+                # Screen off: pause what plays here, power off the speakers
+                # (they power on via playback)
                 if not is_backlight_on():
                     try:
-                        asyncio.run_coroutine_threadsafe(
-                            _output_power(ROUTER_OUTPUT_OFF), loop)
+                        asyncio.run_coroutine_threadsafe(_standby_press_off(), loop)
                     except Exception:
                         pass
                 last_power_press_time = current_time
@@ -2500,6 +2664,11 @@ async def _send_all_standby():
     except Exception as e:
         logger.warning('All-standby forward failed: %s', e)
 
+
+async def _standby_press_off():
+    """Short press turned the screen off: pause the music, then the speakers."""
+    await _output_power(ROUTER_PAUSE_LOCAL)
+    await _output_power(ROUTER_OUTPUT_OFF)
 
 async def _output_power(url):
     """Fire-and-forget call to router output power endpoint."""
@@ -2668,6 +2837,9 @@ async def main():
     app.router.add_get('/discover/wiim', handle_discover_wiim)
     app.router.add_get('/discover/mozart', handle_discover_bno)
     app.router.add_get('/discover/ase', handle_discover_bno)
+    app.router.add_get('/discover/ha', handle_discover_ha)
+    app.router.add_post('/config/test-ha', handle_ha_test)
+    app.router.add_options('/config/test-ha', handle_ha_test)
     app.router.add_post('/config', handle_config_save)
     app.router.add_options('/config', handle_config_save)
     runner = web.AppRunner(app, access_log=None)
