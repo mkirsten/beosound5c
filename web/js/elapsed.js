@@ -49,11 +49,28 @@
         return getServiceUrl('playerUrl', 8766) + path;
     }
 
+    async function ask(url) {
+        const r = await fetch(url, { cache: 'no-store' });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+    }
+
+    // Spotify Connect plays on a device the player service can't see, so
+    // when the player has no answer the Spotify source may.
+    async function askPosition() {
+        let d = null, failure = null;
+        try { d = await ask(playerUrl('/player/position')); } catch (e) { failure = e; }
+        if (!d?.supported && window.uiStore?.activeSource === 'spotify') {
+            try { return await ask(getServiceUrl('spotifyServiceUrl', 8771) + '/position'); }
+            catch (e) { /* keep the player's answer */ }
+        }
+        if (failure) throw failure;
+        return d;
+    }
+
     async function poll() {
         try {
-            const r = await fetch(playerUrl('/player/position'), { cache: 'no-store' });
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const d = await r.json();
+            const d = await askPosition();
             // Stopped while this was in flight: don't bring the clock back.
             if (!pollTimer) return;
             supported = !!d.supported;
@@ -73,14 +90,24 @@
         }
     }
 
+    // Where the track is right now, or null if nobody knows.
+    function position() {
+        if (!known) return null;
+        const drift = known.playing ? performance.now() - known.atWallClock : 0;
+        return {
+            positionMs: Math.min(known.positionMs + drift, known.durationMs),
+            durationMs: known.durationMs,
+            playing: known.playing,
+        };
+    }
+
     function tick() {
         const nodes = rows();
         if (!nodes.length) return;
         let text = '', show = false;
-        if (known) {
-            const drift = known.playing ? performance.now() - known.atWallClock : 0;
-            const shown = Math.min(known.positionMs + drift, known.durationMs);
-            text = `${fmt(shown)} / ${fmt(known.durationMs)}`;
+        const at = position();
+        if (at) {
+            text = `${fmt(at.positionMs)} / ${fmt(at.durationMs)}`;
             show = true;
         }
         let changed = false;
@@ -124,7 +151,7 @@
         if (pollTimer) poll().then(tick);
     }
 
-    const api = { start, stop, reset, fmt,
+    const api = { start, stop, reset, fmt, position,
                   _set: (k) => { known = k; }, _tick: tick };
 
     if (typeof module !== 'undefined' && module.exports) {

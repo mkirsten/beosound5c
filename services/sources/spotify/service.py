@@ -35,7 +35,7 @@ from pkce import (
 )
 
 from lib.config import cfg
-from lib.source_base import SourceBase
+from lib.source_base import _action_ts_ctx, SourceBase
 from lib.digit_playlists import (
     DigitPlaylistMixin,
     DIGIT_SLOTS,
@@ -55,6 +55,13 @@ PLAYLISTS_FILE = os.path.join(
     'web', 'json', 'spotify_playlists.json')
 
 POLL_INTERVAL = 3  # seconds between now-playing polls
+# A Connect position older than this means polling stopped; don't extrapolate.
+POSITION_MAX_AGE = 15
+# After a skip, how long Spotify may keep reporting the old track before we
+# believe it over the track we expected.
+CONNECT_HOLD = 3
+CONNECT_SETTLE_POLLS = 6
+CONNECT_SETTLE_INTERVAL = 0.5
 PLAYLIST_REFRESH_COOLDOWN = 5 * 60  # don't re-sync if last sync was <5 min ago
 REFRESH_ATTEMPT_COOLDOWN = 60  # min gap between refresh attempts, even failed ones
 NIGHTLY_REFRESH_HOUR = 2  # refresh playlists at 2am
@@ -101,6 +108,10 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
     _connect = None
     _connect_mode = False
     _connect_track_uri = None
+    _connect_reading = None  # last currently_playing() result
+    _connect_queue = ()      # upcoming tracks, so a skip shows at once
+    _connect_hold_until = 0.0
+    _connect_skip_gen = 0
     DIGIT_PLAYLISTS_FILE = os.path.join(
         os.getenv('BS5C_BASE_PATH', PROJECT_ROOT),
         'web', 'json', 'digit_playlists.json')
@@ -323,11 +334,47 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         app.router.add_options('/favourites', self._handle_cors)
         app.router.add_get('/token', self._handle_token)
         app.router.add_get('/canvas', self._handle_canvas)
+        app.router.add_get('/position', self._handle_position)
         app.router.add_get('/setup-status', self._handle_setup_status)
         app.router.add_get('/setup', self._handle_setup)
         app.router.add_get('/start-auth', self._handle_start_auth)
         app.router.add_get('/callback', self._handle_callback)
         app.router.add_post('/logout', self._handle_logout)
+
+    def _connect_position(self):
+        """Live ``(position_ms, duration_ms, is_playing)``, or None.
+
+        Carried forward from the last Connect poll, so asking costs no
+        Spotify API call."""
+        np = self._connect_reading
+        if not self._connect_mode or not np:
+            return None
+        pos, dur = np.get("position_ms"), np.get("duration_ms")
+        if pos is None or not dur:
+            return None
+        age = time.monotonic() - np["read_at"]
+        if age > POSITION_MAX_AGE:
+            return None
+        if np["is_playing"]:
+            pos += age * 1000
+        return int(min(pos, dur)), int(dur), np["is_playing"]
+
+    async def _handle_position(self, request):
+        """GET /position — same shape as the player's /player/position.
+
+        In Connect mode the player service never sees Spotify's audio, so
+        it can't answer; this source can."""
+        reading = self._connect_position()
+        if reading is None:
+            return web.json_response({"supported": False},
+                                     headers=self._cors_headers())
+        position_ms, duration_ms, playing = reading
+        return web.json_response({
+            "supported": True,
+            "position_ms": position_ms,
+            "duration_ms": duration_ms,
+            "state": "playing" if playing else "paused",
+        }, headers=self._cors_headers())
 
     async def _handle_canvas(self, request):
         """GET /canvas?track_id=<id> — return canvas URL for a track.
@@ -663,6 +710,9 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         # Pre-broadcast metadata for instant PLAYING view (source is now active)
         # Canvas is fetched in background to avoid blocking the UI transition
         if track_meta:
+            if self._connect_mode and track_uri:
+                self._connect_expect(track_uri)
+                self._connect_queue = ()   # belonged to the old playlist
             cached_canvas = self._canvas.get_cached(track_uri) or "" if track_uri else ""
             await self.post_media_update(
                 title=track_meta.get("name", ""),
@@ -708,6 +758,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         await self.register("playing", auto_power=True)
         self._start_polling()
         if self._connect_mode:
+            self._connect_queue = ()
             ok = await self._connect.play(uris=[uri])
         else:
             ok = await self.player_play(uri=url, action_ts=action_ts)
@@ -719,6 +770,8 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         """A play command failed after the optimistic register/broadcast.
         Show what the player actually plays, or drop back to available —
         never leave the UI claiming a track that was never started."""
+        self._connect_track_uri = None
+        self._connect_hold_until = 0.0
         if not await self.reassert_player_media():
             self.state = "stopped"
             await self.register("available")
@@ -809,8 +862,9 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
 
     async def _next(self):
         if self._connect_mode:
-            if await self._connect.next():
-                await self._poll_connect_now_playing()
+            upcoming = self._connect_queue[0] if self._connect_queue else None
+            self._connect_queue = self._connect_queue[1:]
+            await self._connect_skip(self._connect.next, upcoming)
             return
         if await self.player_next():
             await self._confirm_track_advance()
@@ -819,8 +873,8 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
 
     async def _prev(self):
         if self._connect_mode:
-            if await self._connect.previous():
-                await self._poll_connect_now_playing()
+            self._connect_queue = ()
+            await self._connect_skip(self._connect.previous, None)
             return
         if await self.player_prev():
             await self._confirm_track_advance()
@@ -1025,10 +1079,24 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
 
     async def _poll_loop(self):
         """Poll Spotify for now-playing info while active."""
+        # This task inherits the context of whichever command started it. Its
+        # action_ts must not stick: after any later command the router would
+        # drop everything we post as stale. 0 = use the latest command's.
+        _action_ts_ctx.set(0.0)
+        early_for = None
         try:
             while self.state in ("playing", "paused"):
                 await self._poll_now_playing()
-                await asyncio.sleep(POLL_INTERVAL)
+                delay = POLL_INTERVAL
+                # Catch the end of a track as it happens — once per track, in
+                # case Spotify sits on the last second.
+                at = self._connect_position()
+                if at and at[2] and early_for != self._connect_track_uri:
+                    remaining = (at[1] - at[0]) / 1000 + 0.2
+                    if remaining < delay:
+                        delay = remaining
+                        early_for = self._connect_track_uri
+                await asyncio.sleep(delay)
         except asyncio.CancelledError:
             return
 
@@ -1073,7 +1141,12 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             np = await self._connect.currently_playing()
         except Exception as e:
             log.warning("Spotify Connect poll error: %s", e)
+            self._connect_reading = None
             return
+        if (np and np.get("uri") != self._connect_track_uri
+                and time.monotonic() < self._connect_hold_until):
+            return  # Spotify hasn't caught up with our skip yet
+        self._connect_reading = np
         if not np:
             if self.state == "playing":
                 self.state = "paused"
@@ -1088,19 +1161,78 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             await self.register("paused")
 
         uri = np.get("uri", "")
+        if uri and self._connect_hold_until:
+            self._connect_hold_until = 0.0
+            if not self._connect_queue:
+                self._spawn(self._connect_refresh_queue(), name="connect_queue")
         if uri and uri != self._connect_track_uri:
             self._connect_track_uri = uri
-            self._last_track_uri = uri
-            self._track_gen += 1
-            self._save_last_played()
-            cached_canvas = (self._canvas.get_cached(uri) or "") if uri else ""
-            await self.post_media_update(
-                title=np["title"], artist=np["artist"], album=np["album"],
-                artwork=np["artwork"], state="playing", reason="track_change",
-                canvas_url=cached_canvas)
-            if self._canvas.configured and uri:
-                self._spawn(self._fetch_and_broadcast_canvas(uri, self._track_gen),
-                            name="canvas_fetch")
+            await self._connect_show(np)
+            self._spawn(self._connect_refresh_queue(), name="connect_queue")
+
+    def _connect_expect(self, uri):
+        """We just asked for this track; ignore the old one for a moment."""
+        self._connect_skip_gen += 1
+        self._connect_track_uri = uri
+        self._connect_hold_until = time.monotonic() + CONNECT_HOLD
+        self._connect_reading = None
+
+    async def _connect_show(self, track):
+        """Broadcast a track as now playing."""
+        uri = track["uri"]
+        self._last_track_uri = uri
+        self._track_gen += 1
+        self._save_last_played()
+        await self.post_media_update(
+            title=track["title"], artist=track["artist"], album=track["album"],
+            artwork=track["artwork"], state="playing", reason="track_change",
+            canvas_url=self._canvas.get_cached(uri) or "", track_uri=uri)
+        if self._canvas.configured:
+            self._spawn(self._fetch_and_broadcast_canvas(uri, self._track_gen),
+                        name="canvas_fetch")
+
+    async def _connect_skip(self, send, upcoming):
+        """Skip, showing the upcoming track (if known) straight away."""
+        self._connect_skip_gen += 1
+        self._connect_hold_until = 0.0
+        if upcoming and upcoming.get("uri"):
+            self._connect_expect(upcoming["uri"])
+            self._connect_reading = {**upcoming, "is_playing": True,
+                                     "position_ms": 0, "read_at": time.monotonic()}
+            _, ok = await asyncio.gather(self._connect_show(upcoming), send())
+        else:
+            ok = await send()
+        if not ok:
+            self._connect_track_uri = None   # show whatever is really playing
+            self._connect_hold_until = 0.0
+        self._spawn(self._connect_settle(self._connect_skip_gen, self._connect_track_uri,
+                                         confirm=bool(upcoming)),
+                    name="connect_settle")
+
+    async def _connect_settle(self, gen, track_uri, confirm):
+        """Poll quickly until Spotify reports the skip's outcome."""
+        _action_ts_ctx.set(0.0)   # see _poll_loop
+        for _ in range(CONNECT_SETTLE_POLLS):
+            if gen != self._connect_skip_gen:
+                return   # a newer skip has its own settle
+            await self._poll_connect_now_playing()
+            if confirm and not self._connect_hold_until:
+                await self._connect_refresh_queue()
+                return
+            if not confirm and self._connect_track_uri != track_uri:
+                return
+            await asyncio.sleep(CONNECT_SETTLE_INTERVAL)
+
+    async def _connect_refresh_queue(self):
+        gen, uri = self._connect_skip_gen, self._connect_track_uri
+        result = await self._connect.queue()
+        # Discard an answer about another track: Spotify may lag, or the
+        # user may have skipped meanwhile.
+        if (result and result[0] == uri and gen == self._connect_skip_gen
+                and uri == self._connect_track_uri):
+            self._connect_queue = tuple(result[1])
+        elif gen == self._connect_skip_gen:
+            self._connect_queue = ()
 
     # -- Extra routes --
 

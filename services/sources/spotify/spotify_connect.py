@@ -15,6 +15,7 @@ EXPERIMENTAL — not yet validated against real hardware / a Premium account.
 
 import json
 import logging
+import time
 
 import aiohttp
 
@@ -130,19 +131,38 @@ class SpotifyConnect:
     async def resume(self) -> bool:
         return await self._transport("PUT", "/me/player/play")
 
-    async def currently_playing(self):
-        """Return the current track dict from the Web API, or None."""
-        status, data = await self._req("GET", "/me/player")
-        if status != 200 or not data:
-            return None
-        item = data.get("item") or {}
+    @staticmethod
+    def _track(item: dict) -> dict:
         album = item.get("album") or {}
         images = album.get("images") or []
         return {
-            "is_playing": bool(data.get("is_playing")),
             "title": item.get("name", ""),
             "artist": ", ".join(a.get("name", "") for a in item.get("artists", [])),
             "album": album.get("name", ""),
             "artwork": images[0]["url"] if images else "",
             "uri": item.get("uri", ""),
+            "duration_ms": item.get("duration_ms"),
+        }
+
+    async def queue(self):
+        """Return ``(current_uri, [upcoming tracks])``, or None."""
+        status, data = await self._req("GET", "/me/player/queue")
+        if status != 200 or not data:
+            return None
+        current = data.get("currently_playing") or {}
+        return current.get("uri", ""), [self._track(t) for t in data.get("queue") or [] if t]
+
+    async def currently_playing(self):
+        """Return the current track dict from the Web API, or None."""
+        asked_at = time.monotonic()
+        status, data = await self._req("GET", "/me/player")
+        answered_at = time.monotonic()
+        if status != 200 or not data:
+            return None
+        return {
+            **self._track(data.get("item") or {}),
+            "is_playing": bool(data.get("is_playing")),
+            "position_ms": data.get("progress_ms"),
+            # When position_ms was true: about halfway through the round trip.
+            "read_at": (asked_at + answered_at) / 2,
         }
