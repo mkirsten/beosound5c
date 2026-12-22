@@ -3,12 +3,16 @@ service that isn't up yet must not read as "no capabilities" (after a cold
 boot Spotify then couldn't play for the whole session)."""
 
 import asyncio
+import sys
 from unittest.mock import AsyncMock
 
 import pytest
 
-from lib import source_base
 from lib.source_base import SourceBase
+
+# The module SourceBase came from: other tests re-import lib.source_base, after
+# which "from lib import source_base" can be a different copy.
+source_base = sys.modules[SourceBase.__module__]
 
 
 class Src(SourceBase):
@@ -22,6 +26,9 @@ def slept(monkeypatch):
     async def sleep(d):
         waits.append(d)
     monkeypatch.setattr(source_base.asyncio, "sleep", sleep)
+    # Not the config of whatever machine runs the tests: with none installed,
+    # default.json has player.type "none", which never waits.
+    monkeypatch.setattr(source_base, "cfg", lambda *k, default=None: default)
     return waits
 
 
