@@ -552,8 +552,11 @@ class SourceBase:
             # Raw action from router (forwarded event)
             action = data.get("action")
             if action:
-                # Pick up action_ts from router-forwarded events
-                ts = data.get("action_ts") or time.monotonic()
+                # Pick up action_ts from router-forwarded events. Never go
+                # back past our own: the router stamps forwarded skips with
+                # its last activation, older than a direct UI command, and
+                # the router drops media older than this source's last.
+                ts = max(data.get("action_ts") or 0, self._action_ts) or time.monotonic()
                 self._action_ts = ts
                 _action_ts_ctx.set(ts)
                 # Source button activation
