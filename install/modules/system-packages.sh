@@ -56,7 +56,9 @@ install_system_packages() {
 
     log_info "Installing audio/TTS packages..."
     apt-get install -y \
-        espeak-ng
+        espeak-ng \
+        pipewire-bin \
+        python3-numpy
 
     log_info "Installing utilities..."
     apt-get install -y \
