@@ -63,6 +63,9 @@ const AppConfig = {
     // Radio source (Radio Browser)
     radioServiceUrl: 'http://localhost:8779',
 
+    // MasterLink/PowerLink mixer (volume, tone, speaker input)
+    mixerUrl: 'http://localhost:8768',
+
     // Player service (Sonos/BlueSound — for direct transport commands)
     playerUrl: 'http://localhost:8766',
 
@@ -78,6 +81,10 @@ const AppConfig = {
     // device pointing at cameras that don't exist. The browser emulator gets
     // its own set from the demo config.
     cameras: [],
+
+    // Pointer moves smoothly between the laser's steps (config: ui.smooth_pointer).
+    // Off by default: designed for faster hardware than a Raspberry Pi 5.
+    smoothPointer: false,
 
     // Debug settings
     debug: {
@@ -101,6 +108,7 @@ const AppConfig = {
         if (config.home_assistant) {
             if (config.home_assistant.url) AppConfig.homeAssistant.url = config.home_assistant.url;
         }
+        if (config.ui && config.ui.smooth_pointer === true) AppConfig.smoothPointer = true;
         if (Array.isArray(config.cameras) && config.cameras.length) {
             AppConfig.cameras = config.cameras;
         }

@@ -86,6 +86,7 @@ ROUTER_VOLUME_REPORT = f"{_ROUTER_BASE}/volume/report"
 ROUTER_PLAYBACK_OVERRIDE = f"{_ROUTER_BASE}/playback_override"
 ROUTER_OUTPUT_ON = f"{_ROUTER_BASE}/output/on"
 ROUTER_OUTPUT_OFF = f"{_ROUTER_BASE}/output/off"
+ROUTER_PAUSE_LOCAL = f"{_ROUTER_BASE}/pause_local"
 ROUTER_TOUCH = f"{_ROUTER_BASE}/touch"
 ROUTER_STATUS = f"{_ROUTER_BASE}/status"
 # Re-create the volume adapter from the current active target (after a

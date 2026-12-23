@@ -389,12 +389,26 @@ class SourceBase:
         data = await self._player_get("state")
         return data is not None
 
+    PLAYER_WAIT = 60   # seconds to wait for the player service at startup
+
     async def player_capabilities(self) -> list:
-        """Get the player's supported content types."""
-        data = await self._player_get("capabilities")
-        if data:
-            return data.get("capabilities", [])
-        return []
+        """Get the player's supported content types.
+
+        Sources ask once at startup and choose how to play from the answer, so
+        wait for the player service to come up (it starts alongside us, and
+        after a cold boot it can be the slower one) instead of taking "no
+        answer" for "no capabilities"."""
+        waited, delay = 0.0, 1.0
+        while True:
+            data = await self._player_get("capabilities")
+            if data is not None:
+                return data.get("capabilities", [])
+            if (cfg("player", "type", default="local") == "none"
+                    or waited >= self.PLAYER_WAIT):
+                return []
+            await asyncio.sleep(delay)
+            waited += delay
+            delay = min(delay * 2, 5.0)
 
     async def player_spotify_status(self) -> dict:
         """Get Spotify Connect status from the player service."""
@@ -538,8 +552,11 @@ class SourceBase:
             # Raw action from router (forwarded event)
             action = data.get("action")
             if action:
-                # Pick up action_ts from router-forwarded events
-                ts = data.get("action_ts") or time.monotonic()
+                # Pick up action_ts from router-forwarded events. Never go
+                # back past our own: the router stamps forwarded skips with
+                # its last activation, older than a direct UI command, and
+                # the router drops media older than this source's last.
+                ts = max(data.get("action_ts") or 0, self._action_ts) or time.monotonic()
                 self._action_ts = ts
                 _action_ts_ctx.set(ts)
                 # Source button activation

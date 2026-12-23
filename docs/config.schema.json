@@ -197,6 +197,18 @@
           "description": "Source input identifier for power-on (c4amp only).",
           "default": "01"
         },
+        "speaker_type": {
+          "type": "string",
+          "enum": ["", "beolab5"],
+          "description": "Speakers on the PowerLink socket (powerlink only). 'beolab5' also sends the PowerLink data messages BeoLab 5 needs for volume and source.",
+          "default": ""
+        },
+        "speaker_input": {
+          "type": "string",
+          "enum": ["spdif", "powerlink"],
+          "description": "Which BeoLab 5 input to play (needs speaker_type 'beolab5'): 'spdif', or 'powerlink' for the analog PowerLink audio. The INPUT menu item saves its choice here.",
+          "default": "spdif"
+        },
         "mixer_port": {
           "type": "integer",
           "description": "HTTP port of masterlink.py mixer API (powerlink only).",
@@ -406,6 +418,18 @@
       "additionalProperties": false
     },
 
+    "ui": {
+      "type": "object",
+      "description": "How the interface on the device's own screen behaves.",
+      "properties": {
+        "smooth_pointer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Move the pointer smoothly between the laser's steps instead of jumping from one to the next. Designed for faster hardware than a Raspberry Pi 5, such as a PC driving the BeoSound 5: on a Pi the pointer can trail the laser and feel laggy."
+        }
+      },
+      "additionalProperties": false
+    },
     "cast": {
       "type": "object",
       "description": "Screen mirroring to a Google Cast receiver (beo-cast). Optional — the CAST view works without this section, and only needs it to remember a receiver or to start on boot.",
