@@ -536,12 +536,20 @@ class ArcList {
     }
     
     /**
+     * Where the selected item stands, from the middle of the list
+     */
+    getCenterPosition() {
+        return ArcMath.getItemPosition(0, this.config.arc);
+    }
+
+    /**
      * Calculate which items should be visible and their positions/properties
      * Returns array of items with their visual properties (position, scale, opacity, etc.)
      */
     getVisibleItems() {
         return ArcMath.getVisibleItems(this.currentIndex, this.items, {
             middleIndex: this.MIDDLE_INDEX,
+            ...this.config.arc,
         }).map(item => ({
             ...item,
             opacity: 1,
@@ -1178,9 +1186,7 @@ class ArcList {
         
         
         // Use consistent absolute center position for return
-        const CENTER_ABSOLUTE_X = 100; // Always return to same absolute center position
-        const returnX = CENTER_ABSOLUTE_X;
-        const returnY = 0; // Always return with Y=0 for horizontal movement
+        const { x: returnX, y: returnY } = this.getCenterPosition();
         
         
         // Phase 1: Completely fade out tracks
@@ -1398,8 +1404,7 @@ class ArcList {
                 this.originalBreadcrumbPosition = { x: currentX, y: currentY };
                 
                 // Set consistent absolute positions
-                const BREADCRUMB_ABSOLUTE_X = -320; // Always move to same absolute left position
-                const CENTER_ABSOLUTE_X = 100; // Always return to same absolute center position
+                const BREADCRUMB_ABSOLUTE_X = this.config.breadcrumbX ?? -320;
                 
                 
                 // Set up element for direct animation
@@ -1411,8 +1416,8 @@ class ArcList {
                 selectedElement.style.zIndex = '10';
                 selectedElement.style.pointerEvents = 'auto';
                 
-                // Start from current position (no vertical movement)
-                selectedElement.style.transform = `translate(${currentX}px, 0px) scale(1)`;
+                // Start from current position
+                selectedElement.style.transform = `translate(${currentX}px, ${currentY}px) scale(1)`;
                 selectedElement.style.transition = 'none'; // No transition for initial position
                 
                 // Add breadcrumb class
@@ -1511,7 +1516,7 @@ class ArcList {
         breadcrumb.className = 'arc-item breadcrumb';
         
         // Apply direct breadcrumb positioning for consistency (updated position and opacity)
-        const BREADCRUMB_ABSOLUTE_X = -320; // Target breadcrumb X position
+        const BREADCRUMB_ABSOLUTE_X = this.config.breadcrumbX ?? -320;
         const lockedY = 0; // LOCK Y position to prevent any vertical movement
         
         breadcrumb.style.transform = `translate(${BREADCRUMB_ABSOLUTE_X}px, ${lockedY}px) scale(1)`;
@@ -1753,9 +1758,7 @@ class ArcList {
             
             // Position calculations from getVisibleItems for center item
             const scale = 1.0; // Center item is full scale
-            const baseXOffset = 100;
-            const x = baseXOffset; // Center position has no additional offset
-            const y = 0; // Center position has no vertical offset
+            const { x, y } = this.getCenterPosition();
             
             // Apply the target transform after a tiny delay to ensure transition works
             requestAnimationFrame(() => {
@@ -2021,6 +2024,14 @@ class ArcList {
     }
 
     /**
+     * In the child view: whether GO plays the parent as a whole (from the top,
+     * or anywhere if shuffled) rather than from the selected child
+     */
+    playsWholeParent() {
+        return false;
+    }
+
+    /**
      * Send webhook with appropriate ID based on current view mode
      */
     async sendGoWebhook() {
@@ -2124,8 +2135,8 @@ class ArcList {
                 const rawId = (this.parentData[Math.round(this.currentIndex)] || this.items[Math.round(this.currentIndex)]).id;
                 cmdPayload = { command: 'play_playlist', playlist_id: rawId };
             } else if (this.viewMode === 'child') {
-                const trackIdx = Math.round(this.currentIndex);
-                cmdPayload = { command: 'play_playlist', playlist_id: this.selectedParent.id, track_index: trackIdx };
+                cmdPayload = { command: 'play_playlist', playlist_id: this.selectedParent.id };
+                if (!this.playsWholeParent()) cmdPayload.track_index = Math.round(this.currentIndex);
             }
 
             if (cmdPayload) {

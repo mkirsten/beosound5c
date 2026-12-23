@@ -159,15 +159,7 @@ def fetch_playlist_tracks(token, playlist_id):
             if not ext_url:
                 skipped_no_url += 1
                 continue
-            tracks.append({
-                'name': track['name'],
-                'artist': ', '.join([a['name'] for a in track.get('artists', []) if a.get('name')]),
-                'album': track.get('album', {}).get('name', ''),
-                'id': track['id'],
-                'uri': track.get('uri', ''),
-                'url': ext_url,
-                'image': track['album']['images'][0]['url'] if track.get('album', {}).get('images') else None
-            })
+            tracks.append(track_entry(track, ext_url))
 
         if skipped_local or skipped_no_url:
             log(f"  Skipped {skipped_local} local files, {skipped_no_url} without URL "
@@ -176,6 +168,24 @@ def fetch_playlist_tracks(token, playlist_id):
         url = data.get('next')
 
     return tracks, None
+
+
+def track_entry(track, ext_url):
+    """What is kept of a track. ``artists`` and ``album_id`` let the list be
+    seen by artist and by album (softarc/spotify.html)."""
+    artists = [a for a in track.get('artists', []) if a.get('name')]
+    album = track.get('album') or {}
+    return {
+        'name': track['name'],
+        'artist': ', '.join(a['name'] for a in artists),
+        'artists': [{'id': a.get('id'), 'name': a['name']} for a in artists],
+        'album': album.get('name', ''),
+        'album_id': album.get('id'),
+        'id': track['id'],
+        'uri': track.get('uri', ''),
+        'url': ext_url,
+        'image': album['images'][0]['url'] if album.get('images') else None
+    }
 
 
 def fetch_me(token):
@@ -222,15 +232,7 @@ def fetch_liked_songs(token):
             ext_url = track.get('external_urls', {}).get('spotify')
             if not ext_url:
                 continue
-            tracks.append({
-                'name': track['name'],
-                'artist': ', '.join([a['name'] for a in track.get('artists', []) if a.get('name')]),
-                'album': track.get('album', {}).get('name', ''),
-                'id': track['id'],
-                'uri': track.get('uri', ''),
-                'url': ext_url,
-                'image': track['album']['images'][0]['url'] if track.get('album', {}).get('images') else None
-            })
+            tracks.append(track_entry(track, ext_url))
 
         url = data.get('next')
 
@@ -311,7 +313,7 @@ def fetch_user_playlists(token):
 # cache so the playlist is re-fetched with the current schema —
 # snapshot-id matching alone would otherwise preserve the old shape
 # indefinitely.
-REQUIRED_TRACK_FIELDS = ('album',)
+REQUIRED_TRACK_FIELDS = ('album', 'artists', 'album_id')
 
 
 def _load_cache(output_file):
