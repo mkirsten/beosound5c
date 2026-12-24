@@ -3,7 +3,7 @@
 # BeoSound 5c Installer — go-librespot (Spotify Connect local playback)
 # =============================================================================
 
-LIBRESPOT_VERSION="0.7.1"
+LIBRESPOT_VERSION="0.10.8"
 LIBRESPOT_BINARY="/usr/local/bin/go-librespot"
 LIBRESPOT_CONFIG_DIR="/etc/beosound5c/librespot"
 
