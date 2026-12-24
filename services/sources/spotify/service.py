@@ -36,6 +36,7 @@ from pkce import (
 )
 
 from lib.config import cfg
+from lib.librespot_config import spotify_connect_name
 from lib.source_base import _action_ts_ctx, SourceBase
 from lib.digit_playlists import (
     DigitPlaylistMixin,
@@ -1133,6 +1134,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
                 "player_type": player_type,
                 "web_api_ready": web_api_ready,
                 "spotify_connect_ready": spotify_connect_ready,
+                "connect_name": spotify_connect_name(cfg("device") or ""),
                 "setup_url": self._build_setup_url(),
             }
         }, headers=self._cors_headers())
