@@ -129,7 +129,7 @@
                                             <svg viewBox="0 0 24 24" fill="#000"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>
                                         </div>
                                         <div>
-                                            <div class="device-mock-name">BeoSound 5c</div>
+                                            <div class="device-mock-name" id="device-mock-name"></div>
                                             <div class="device-mock-type">Spotify Connect</div>
                                         </div>
                                     </div>
@@ -142,6 +142,11 @@
                         </div>
                     </div>
                 </div>`;
+
+            // Set via textContent, not interpolated into the template above:
+            // the name comes from the user's config and may contain quotes.
+            const mockName = document.getElementById('device-mock-name');
+            if (mockName) mockName.textContent = status.connect_name || 'BeoSound 5c';
 
             if (!webDone && status.setup_url && typeof QRCode !== 'undefined') {
                 new QRCode(document.getElementById('web-qr'), {
