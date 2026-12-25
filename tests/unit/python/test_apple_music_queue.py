@@ -94,6 +94,44 @@ def test_playlist_of_only_library_songs_plays_nothing():
     svc.player_play.assert_not_awaited()
 
 
+# A player that announces ``apple_music_library`` (the local player's
+# MusicKit backend) is signed in as the owner and plays library-only songs.
+
+def _library_player(playlist):
+    svc, play = _service(playlist)
+    svc._plays_library_songs = True
+    return svc, play
+
+
+MINE = "https://music.apple.com/se/song/mine/i.AbC123"
+
+
+def test_library_song_is_queued_for_a_player_that_can_play_it():
+    svc, play = _library_player(LIBRARY)
+    _run(play("p.lib"))
+    kw = svc.player_play.await_args.kwargs
+    assert kw["track_uris"] == [_song(0)["url"], _song(2)["url"], MINE]
+
+
+def test_picked_library_song_plays_itself_not_the_next_one():
+    svc, play = _library_player(LIBRARY)
+    _run(play("p.lib", 3))
+    assert svc.player_play.await_args.kwargs["track_uri"] == MINE
+
+
+def test_playlist_of_only_library_songs_plays_on_such_a_player():
+    svc, play = _library_player({"id": "p.x", "url": None, "tracks": [
+        {"name": "Mine", "url": MINE}]})
+    _run(play("p.x", 0))
+    assert svc.player_play.await_args.kwargs["track_uris"] == [MINE]
+
+
+def test_a_song_with_no_link_at_all_is_still_skipped():
+    svc, play = _library_player(LIBRARY)
+    _run(play("p.lib", 1))
+    assert svc.player_play.await_args.kwargs["track_uri"] == _song(2)["url"]
+
+
 def test_failed_play_reverts():
     svc, play = _service(LIBRARY)
     svc.player_play.return_value = False

@@ -2,18 +2,21 @@
 """
 BeoSound 5c Local Player (beo-player-local)
 
-Two backends:
+Three backends:
   - mpv: plays URL streams (USB, CD, Plex, News)
   - go-librespot: plays Spotify URIs via the Spotify Connect protocol
+  - MusicKit: plays Apple Music links in a Chromium of its own, the only
+    client on Linux that can decrypt them (see lib/musickit.py)
 
 Sources use the standard player HTTP API (POST /player/play, etc.) —
 no source code changes needed. Dispatch is based on what's passed:
   - play(uri=...) → go-librespot (Spotify share URLs / URIs)
+                    or MusicKit (music.apple.com links)
   - play(url=...) → mpv (stream URLs)
 
-For mpv, sources pre-broadcast their own metadata. For go-librespot,
-this player monitors the WebSocket event stream and broadcasts metadata
-via the router (same pattern as the Sonos player).
+For mpv, sources pre-broadcast their own metadata. For go-librespot and
+MusicKit, this player listens to the backend's events and broadcasts
+metadata via the router (same pattern as the Sonos player).
 """
 
 import asyncio
@@ -24,19 +27,50 @@ import subprocess
 import sys
 import time
 
+import aiohttp
+
 # Ensure services/ is on the path for sibling imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lib.endpoints import router_url
 from lib.player_base import PlayerBase
 from lib.librespot import LibrespotClient, share_url_to_uri
+from lib.musickit import MusicKitBackend, build_queue, unavailable_reason
 from lib.timings import USER_ACTION_HORIZON
 
 IPC_SOCKET = '/tmp/beo-player-local.sock'
+
+ROUTER_STATUS_URL = router_url("/router/status")
+# How long to watch for the router to switch source after an Apple Music
+# start, and how often to look. The router gives the old source 3 s to stop.
+SOURCE_SWITCH_WAIT = 5.0
+SOURCE_SWITCH_POLL = 0.2
 
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger('beo-player-local')
+
+
+def _apple_music_session() -> dict | None:
+    """The Apple Music login, for the MusicKit host page. None if not set up.
+
+    Read from disk on every call rather than cached, so connecting the
+    account or a renewed developer token is picked up without a restart.
+    Same order as sources/apple_music/apple_music_auth.py: the owner's own
+    developer token from the environment wins over the stored one.
+    """
+    from sources.apple_music.apple_music_tokens import load_dev_token, load_tokens
+    tokens = load_tokens() or {}
+    developer = (os.environ.get('APPLE_MUSIC_DEV_TOKEN', '').strip()
+                 or load_dev_token())
+    if not developer or not tokens.get('user_token'):
+        return None
+    return {
+        'developer_token': developer,
+        'user_token': tokens['user_token'],
+        'storefront': tokens.get('storefront') or 'us',
+    }
 
 
 class LocalPlayer(PlayerBase):
@@ -54,7 +88,12 @@ class LocalPlayer(PlayerBase):
         # go-librespot backend
         self._librespot = LibrespotClient(on_event=self._on_librespot_event,
                                           on_connect=self._reconcile_librespot)
-        # Which backend is currently active: "mpv", "librespot", or None
+        # MusicKit backend (Apple Music). Its browser starts with the first
+        # Apple Music track and closes again when idle.
+        self._musickit = MusicKitBackend(self.port, _apple_music_session,
+                                         self._on_musickit_event)
+        # Which backend is currently active: "mpv", "librespot", "musickit",
+        # or None
         self._active_backend: str | None = None
         self._stop_time: float = 0  # monotonic time of last explicit stop
         self._reconcile_task: asyncio.Task | None = None
@@ -63,6 +102,21 @@ class LocalPlayer(PlayerBase):
     @property
     def _librespot_available(self) -> bool:
         return self._librespot.connected
+
+    async def _quiet_other_backends(self, keep: str):
+        """Silence every backend except the one about to play.
+
+        Each of them writes into the same sink, so two at once is two
+        programmes mixed together.
+        """
+        if keep != 'librespot' and self._active_backend == 'librespot':
+            await self._librespot.pause()
+        if keep != 'musickit' and self._active_backend == 'musickit':
+            # Stop rather than pause: nothing is going to resume it, and
+            # only a stopped backend lets its idle browser be closed.
+            await self._musickit.stop_playback()
+        # mpv is one process per stream, so even a new mpv replaces the old.
+        await self._kill_mpv()
 
     # ── PlayerBase abstract methods ──
 
@@ -75,8 +129,8 @@ class LocalPlayer(PlayerBase):
                 if not self._librespot_available:
                     logger.warning("Spotify URI but go-librespot not available: %s", uri)
                     return False
-                # Stop mpv if it was playing
-                await self._kill_mpv()
+                # Stop mpv or Apple Music if either was playing
+                await self._quiet_other_backends('librespot')
 
                 skip_to = track_uri if track_uri else None
                 ok = await self._librespot.play(spotify_uri, skip_to_uri=skip_to)
@@ -88,25 +142,24 @@ class LocalPlayer(PlayerBase):
                 logger.error("go-librespot play failed for %s", spotify_uri)
                 return False
 
-            # Non-Spotify URI: local player has no DRM-capable client for
-            # Tidal / Apple Music. Sonos / BlueSound handle those natively.
-            service = "Tidal" if "tidal.com" in uri else \
-                      "Apple Music" if "music.apple.com" in uri else \
-                      "this service"
+            if "music.apple.com" in uri:
+                return await self._play_apple_music(uri, track_uri, track_uris)
+
+            # Anything else: the local player has no DRM-capable client for
+            # it. Sonos / BlueSound handle Tidal natively.
+            service = "Tidal" if "tidal.com" in uri else "this service"
             logger.warning(
                 "Local player cannot play %s (DRM-protected stream). "
-                "Only Spotify is supported locally (via go-librespot); "
-                "Tidal / Apple Music require a Sonos or BlueSound player. URI: %s",
+                "Locally only Spotify (go-librespot) and Apple Music "
+                "(MusicKit) are supported; Tidal requires a Sonos or "
+                "BlueSound player. URI: %s",
                 service, uri)
             return False
 
         if url:
-            # Stop go-librespot playback if it was active
-            if self._active_backend == 'librespot':
-                await self._librespot.pause()
-
-            # Kill existing mpv if running
-            await self._kill_mpv()
+            # Stop go-librespot or Apple Music if either was active, and
+            # kill any existing mpv
+            await self._quiet_other_backends('mpv')
 
             try:
                 env = os.environ.copy()
@@ -130,7 +183,92 @@ class LocalPlayer(PlayerBase):
         # No URI/URL — try resume on active backend
         return await self.resume()
 
+    async def _play_apple_music(self, uri, track_uri, track_uris) -> bool:
+        reason = unavailable_reason()
+        if reason:
+            logger.warning(
+                "Local player cannot play Apple Music: %s. Without it, "
+                "Apple Music needs a Sonos or BlueSound player. URI: %s",
+                reason, uri)
+            return False
+        queue = build_queue(uri, track_uri, track_uris)
+        if not queue:
+            logger.warning("Not an Apple Music link the local player can "
+                           "play: %s", uri)
+            return False
+        # Browser up, logged in, able to decrypt — before touching whatever
+        # is playing now, so a start that cannot work changes nothing.
+        if not await self._musickit.prepare():
+            return False
+        active_before = await self._router_active_source()
+        await self._quiet_other_backends('musickit')
+        # Claim the audio before play(), not after: MusicKit announces the
+        # first track while play() is still being awaited, and an event from
+        # a backend that is not the active one is dropped as a late echo.
+        # Set afterwards, the first track played with no title or artwork.
+        self._active_backend = 'musickit'
+        if not await self._musickit.play(queue):
+            # The other backends are already quiet, so nothing plays now.
+            self._active_backend = None
+            self._current_playback_state = 'stopped'
+            return False
+        self._current_playback_state = 'playing'
+        logger.info("Playing via MusicKit: %s",
+                    f"{len(queue['songs'])} songs" if 'songs' in queue else uri)
+        if active_before is not None:
+            self._spawn(self._announce_after_source_switch(active_before),
+                        name="musickit_announce")
+        return True
+
+    async def _router_active_source(self) -> str | None:
+        """The router's active source id, '' for none, None if it did not say."""
+        if not self._session_ready():
+            return None
+        try:
+            async with self._http_session.get(
+                ROUTER_STATUS_URL, timeout=aiohttp.ClientTimeout(total=2),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                return (await resp.json()).get("active_source") or ""
+        except Exception as e:
+            logger.debug("Router status failed: %s", e)
+            return None
+
+    async def _announce_after_source_switch(self, active_before: str):
+        """Say the first track again once the source that started it is active.
+
+        A source registers as playing only after play() has returned, and the
+        router clears the previous source's metadata as it switches, expecting
+        the player to push the track right after. MusicKit announces the
+        first track while play() is still pending, so before the switch: it
+        was wiped, and the PLAYING view showed a running clock and nothing
+        else. go-librespot does not have the problem only because its
+        metadata event happens to arrive later.
+
+        This waits for the router's active source to actually change, not for
+        a guessed delay. If it never does, the same source started another
+        track, nothing was cleared, and there is nothing to repeat.
+        """
+        deadline = time.monotonic() + SOURCE_SWITCH_WAIT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(SOURCE_SWITCH_POLL)
+            active = await self._router_active_source()
+            if active and active != active_before:
+                break
+        else:
+            return
+        if self._active_backend == 'musickit' and self._musickit.track:
+            await self._on_musickit_event('track', self._musickit.track)
+
     async def pause(self) -> bool:
+        if self._active_backend == 'musickit':
+            ok = await self._musickit.pause()
+            if ok:
+                self._current_playback_state = 'paused'
+                logger.info("Paused (MusicKit)")
+            return ok
+
         if self._active_backend == 'librespot':
             ok = await self._librespot.pause()
             if ok:
@@ -147,6 +285,13 @@ class LocalPlayer(PlayerBase):
         return False
 
     async def resume(self) -> bool:
+        if self._active_backend == 'musickit':
+            ok = await self._musickit.resume()
+            if ok:
+                self._current_playback_state = 'playing'
+                logger.info("Resumed (MusicKit)")
+            return ok
+
         if self._active_backend == 'librespot':
             ok = await self._librespot.resume()
             if ok:
@@ -163,12 +308,16 @@ class LocalPlayer(PlayerBase):
         return False
 
     async def next_track(self) -> bool:
+        if self._active_backend == 'musickit':
+            return await self._musickit.next_track()
         if self._active_backend == 'librespot':
             return await self._librespot.next_track()
         # mpv: sources manage their own track lists
         return False
 
     async def prev_track(self) -> bool:
+        if self._active_backend == 'musickit':
+            return await self._musickit.prev_track()
         if self._active_backend == 'librespot':
             return await self._librespot.prev_track()
         return False
@@ -177,6 +326,8 @@ class LocalPlayer(PlayerBase):
         self._stop_time = time.monotonic()
         if self._active_backend == 'librespot':
             await self._librespot.stop_playback()
+        if self._active_backend == 'musickit':
+            await self._musickit.stop_playback()
         await self._kill_mpv()
         self._current_playback_state = 'stopped'
         self._active_backend = None
@@ -222,9 +373,15 @@ class LocalPlayer(PlayerBase):
         if self._librespot_available:
             caps.insert(0, "spotify")
             caps.append("spotify_track_radio")
+        if unavailable_reason() is None:
+            # MusicKit is signed in as the owner, so it also plays the
+            # songs that are only in their library and not in the catalogue.
+            caps += ["apple_music", "apple_music_library"]
         return caps
 
     async def get_track_uri(self) -> str:
+        if self._active_backend == 'musickit':
+            return self._musickit.track.get('url', '')
         if self._active_backend == 'librespot':
             status = await self._librespot.status()
             if status and status.get('track'):
@@ -249,6 +406,8 @@ class LocalPlayer(PlayerBase):
         base["active_backend"] = self._active_backend
         base["mpv_running"] = self._process is not None and self._process.poll() is None
         base["librespot_available"] = self._librespot_available
+        base["musickit_unavailable"] = unavailable_reason()
+        base["musickit_ready"] = self._musickit.ready
         return base
 
     # ── PlayerBase hooks ──
@@ -270,9 +429,61 @@ class LocalPlayer(PlayerBase):
         await self._librespot.start()
         logger.info("Local player ready (mpv + go-librespot backends)")
 
+        reason = unavailable_reason()
+        if reason:
+            logger.info("Apple Music playback off: %s", reason)
+        else:
+            logger.info("Apple Music playback available (MusicKit backend)")
+
     async def on_stop(self):
         await self._kill_mpv()
         await self._librespot.stop()
+        await self._musickit.stop()
+
+    def add_routes(self, app):
+        super().add_routes(app)
+        self._musickit.add_routes(app)
+
+    # ── MusicKit event handling ──
+
+    async def _on_musickit_event(self, kind: str, data: dict):
+        """Events from the MusicKit host page (see lib/musickit.py)."""
+        if kind == 'gone':
+            # The browser died, taking the music with it.
+            if self._active_backend == 'musickit':
+                self._active_backend = None
+                self._current_playback_state = 'stopped'
+                logger.warning("Apple Music stopped: its browser exited")
+            return
+        if self._active_backend != 'musickit':
+            return  # another backend owns the audio; this is a late echo
+
+        if kind == 'track':
+            media_data = {
+                'title': data.get('title', ''),
+                'artist': data.get('artist', ''),
+                'album': data.get('album', ''),
+                'artwork': data.get('artwork', ''),
+                'duration': data.get('duration_ms', 0),
+                'position': 0,
+                'state': 'playing',
+            }
+            # Fetch and embed artwork as base64 (same as librespot and Sonos)
+            if data.get('artwork'):
+                art = await self.fetch_artwork(data['artwork'])
+                if art:
+                    media_data['artwork'] = f"data:image/jpeg;base64,{art['base64']}"
+            await self.broadcast_media_update(media_data, reason='track_change')
+            logger.info("MusicKit track: %s — %s",
+                        media_data['artist'], media_data['title'])
+        elif kind == 'state':
+            # 'stopped' also covers the end of the queue.
+            self._current_playback_state = data.get('state') or 'stopped'
+        elif kind == 'error':
+            # A playback error ends the track; MusicKit reports the state
+            # change itself, so there is nothing to correct here.
+            logger.warning("Apple Music playback error: %s (%s)",
+                           data.get('message'), data.get('code'))
 
     # ── go-librespot event handling ──
 
@@ -310,6 +521,10 @@ class LocalPlayer(PlayerBase):
                 self._schedule_reconcile()
                 return
             was_stopped = self._current_playback_state in ('stopped', None)
+            # Someone started Spotify from their phone while Apple Music
+            # was playing: the newer choice wins, as it does between sources.
+            if self._active_backend == 'musickit':
+                await self._musickit.stop_playback()
             self._current_playback_state = 'playing'
             self._active_backend = 'librespot'
             if was_stopped:
@@ -331,9 +546,14 @@ class LocalPlayer(PlayerBase):
                 self._current_playback_state = 'paused'
 
         elif event_type == 'stopped':
-            self._current_playback_state = 'stopped'
+            # Not while Apple Music plays: go-librespot was paused to make
+            # way for it, and its own state says nothing about the audio.
+            if self._active_backend != 'musickit':
+                self._current_playback_state = 'stopped'
 
         elif event_type == 'inactive':
+            if self._active_backend == 'musickit':
+                return  # Spotify moved elsewhere; Apple Music still plays here
             # Playback transferred away from this device
             self._current_playback_state = 'stopped'
             self._active_backend = None
@@ -387,8 +607,8 @@ class LocalPlayer(PlayerBase):
         if self._recently_stopped():
             self._schedule_reconcile()
             return
-        if self._active_backend == 'mpv':
-            return  # mpv owns audio; librespot is paused by design
+        if self._active_backend in ('mpv', 'musickit'):
+            return  # another backend owns audio; librespot is paused by design
         try:
             status = await self._librespot.status()
         except Exception as e:
@@ -535,6 +755,9 @@ class LocalPlayer(PlayerBase):
         whatever the track-change event held, which is to say roughly zero,
         for the whole track.
         """
+        if self._active_backend == 'musickit':
+            return self._musickit.position()
+
         if self._active_backend == 'mpv':
             pos = await self._mpv_ipc_get('time-pos')
             dur = await self._mpv_ipc_get('duration')

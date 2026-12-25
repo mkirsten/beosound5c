@@ -72,10 +72,17 @@ def _get_local_ip():
 # Apple Music catalog have no URL, or one built from their library ID
 # (i.xxxx) that Sonos's share-link parser rejects.
 _CATALOG_SONG_RE = re.compile(r'https://music\.apple\.com/\w+/song/[^/]+/\d+$')
+# The library-ID form of the same link. The local player's MusicKit backend
+# plays these: it is signed in as the owner, and the library is theirs.
+_LIBRARY_SONG_RE = re.compile(r'https://music\.apple\.com/\w+/song/[^/]+/i\.[A-Za-z0-9]+$')
 
 
-def _queueable(track: dict) -> bool:
-    return bool(_CATALOG_SONG_RE.match(track.get('url') or ''))
+def _queueable(track: dict, library: bool = False) -> bool:
+    """Can the player take this track? ``library`` is True for a player that
+    announced the ``apple_music_library`` capability."""
+    url = track.get('url') or ''
+    return bool(_CATALOG_SONG_RE.match(url)
+                or (library and _LIBRARY_SONG_RE.match(url)))
 
 
 class AppleMusicService(DigitPlaylistMixin, SourceBase):
@@ -131,16 +138,22 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             self._detect_player()
 
             player_type = cfg("player", "type", default="local")
-            if player_type != "sonos":
-                # Apple Music streams are DRM-protected: only a player that
-                # can start Apple Music itself from a link (Sonos ShareLink)
-                # can play them. Browsing still works.
-                log.warning(
-                    "Apple Music can only play on a Sonos player; the "
-                    "configured '%s' player can't start it. Playback will "
-                    "fail.", player_type)
-
             caps = await self.player_capabilities()
+            if player_type != "sonos" and "apple_music" not in (caps or []):
+                # Apple Music streams are DRM-protected: only a player that
+                # can start Apple Music itself from a link can play them —
+                # Sonos (ShareLink), or the local player when it has
+                # Chromium's Widevine (lib/musickit.py). Browsing still works.
+                log.warning(
+                    "The configured '%s' player can't play Apple Music. "
+                    "Playback will fail. A local player needs "
+                    "libwidevinecdm0 installed; otherwise use Sonos.",
+                    player_type)
+
+            # Songs that exist only in the owner's library, not in the
+            # catalogue, can be a large part of a collection. Only a player
+            # that says it can play them gets them queued.
+            self._plays_library_songs = "apple_music_library" in (caps or [])
             if caps:
                 log.info("Player service available — using player API")
             else:
@@ -326,13 +339,15 @@ class AppleMusicService(DigitPlaylistMixin, SourceBase):
             log.info("Play playlist %s", playlist_id)
             ok = await self.player_play(uri=url)
         else:
-            queue = [t['url'] for t in tracks if _queueable(t)]
+            library = getattr(self, '_plays_library_songs', False)
+            queue = [t['url'] for t in tracks if _queueable(t, library)]
             if not queue:
                 log.warning("No playable tracks in playlist %s", playlist_id)
                 return
             # Start at the chosen track, or the first playable one after it.
             first = 0 if track_index is None else track_index
-            start = next((t['url'] for t in tracks[first:] if _queueable(t)), queue[0])
+            start = next((t['url'] for t in tracks[first:]
+                          if _queueable(t, library)), queue[0])
             log.info("Play playlist %s from track %s (%d tracks queued)",
                      playlist_id, track_index, len(queue))
             # uri as well, for players that can't take a track queue

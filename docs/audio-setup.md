@@ -32,7 +32,7 @@ The player service handles network-based playback. Sources send play commands to
 | WiiM | `url_stream` | LinkPlay HTTP API (`httpapi.asp`) with stream URLs — **experimental** |
 | B&O Mozart | `url_stream` | Mozart Open API (`/api/v1`, `POST /playback/uri`), Beolink multiroom — **experimental** |
 | B&O ASE | *(none)* | BeoZone/BeoNotify product API — transport/metadata/volume only; can't play external URLs — **experimental**, no grouping |
-| Local | `spotify`, `url_stream` | mpv via PipeWire/PulseAudio; Spotify via go-librespot |
+| Local | `spotify`, `url_stream`, `apple_music`, `apple_music_library` | mpv via PipeWire/PulseAudio; Spotify via go-librespot; Apple Music via MusicKit in a Chromium of its own (see [Apple Music](apple-music.md)) |
 
 Only one player is active — determined by `player.type` in config.json. The type guard in PlayerBase ensures only the matching player service starts.
 
@@ -56,7 +56,8 @@ Sources check the player's capabilities at startup to determine how to play cont
 *WiiM is experimental — the columns reflect the same capability model as BlueSound/HEOS (`url_stream`), unverified on hardware.
 
 **Key points:**
-- Spotify and Apple Music send share links via the `uri` parameter. Only Sonos handles these (via its ShareLink plugin). BlueSound, HEOS, and WiiM ignore `uri` — they only support direct stream URLs via `url`.
+- Spotify and Apple Music send share links via the `uri` parameter. Among the network players only Sonos handles these (via its ShareLink plugin). BlueSound, HEOS, and WiiM ignore `uri` — they only support direct stream URLs via `url`.
+- The **local** player (not in the table above) plays both on the Pi itself: Spotify through go-librespot, and Apple Music through Apple's web player — see [Apple Music](apple-music.md).
 - **† Spotify Connect (experimental):** for BlueSound/HEOS/WiiM the BS5c instead drives the speaker's *built-in* Spotify Connect receiver via the Spotify Web API — it starts/transfers playback to the device rather than sending a share link. Requires **Spotify Premium** and the speaker logged into the same Spotify account. Set `spotify.connect_device` to the speaker's Connect name (else it auto-picks by device name / active device). Apple Music has no equivalent transfer API, so it stays Sonos-only.
 - TIDAL works with both players: on Sonos it uses ShareLink (player manages queue); on BlueSound it resolves direct stream URLs via tidalapi and manages its own queue (like Plex)
 - Plex and Jellyfin work with both players because they send direct stream URLs (via `url`), not share links
@@ -232,7 +233,7 @@ Sources provide content to the BS5c. Each source registers with the router and a
 | Source | Playback Method | Queue Management |
 |---|---|---|
 | Spotify | Sends Spotify share URLs to player via `player_play(uri=...)`. Sonos uses ShareLink to queue natively. Sonos only. | Player manages queue |
-| Apple Music | Sends Apple Music share URLs to player via `player_play(uri=...)`. Sonos uses patched ShareLink. Sonos only. | Player manages queue |
+| Apple Music | Sends Apple Music share URLs to player via `player_play(uri=...)`. Sonos uses patched ShareLink; the local player uses MusicKit ([details](apple-music.md)). Sonos or local. | Player manages queue |
 | TIDAL | Sonos: sends TIDAL share URLs via `player_play(uri=...)` (ShareLink). BlueSound: resolves direct stream URLs via tidalapi `track.get_url()`, sends via `player_play(url=...)`. | Sonos: player manages queue. BlueSound: source manages queue (next/prev play new stream URLs) |
 | Plex | Builds direct stream URLs from Plex server. Sends to player via `player_play(url=...)`. Works with Sonos and BlueSound. | Source manages queue (next/prev build new URLs) |
 | Jellyfin | Builds direct stream URLs from a Jellyfin server (`/Audio/{id}/universal` — the server direct-plays or transcodes to MP3 depending on the file). Sends to player via `player_play(url=...)`. | Source manages queue (next/prev build new URLs) |
