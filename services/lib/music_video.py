@@ -56,6 +56,21 @@ MIN_DURATION_S = 90
 # Stream URL cache TTL — Googlevideo tokens expire, so re-resolve periodically
 STREAM_URL_TTL_S = 7200  # 2 hours
 
+# Which of YouTube's own apps yt-dlp says it is when it asks for a stream.
+# A <video> element needs a progressive file it can fetch with an open-ended
+# Range, and which app is given one keeps changing: "android" was the only
+# one that worked when this was written, and by late 2026 it was handed no
+# formats at all while "tv_simply" still was. So none of them is trusted.
+# They are tried in turn, each answer is fetched the way the browser will
+# fetch it, and whichever worked last goes to the front. "" is yt-dlp's own
+# default, kept last: it usually resolves, to a URL that then answers 403.
+PLAYER_CLIENTS = ("tv_simply", "android", "")
+
+# Progressive http(s) only. An HLS manifest also satisfies "best", fetches
+# fine, and then does not play from a plain src.
+_STREAM_FORMAT = ("best[ext=mp4][protocol^=http][height<=720]"
+                  "/best[protocol^=http][height<=720]")
+
 _ID_CACHE_MAX = 500      # artist+title → youtube video_id (permanent)
 _STREAM_CACHE_MAX = 200  # video_id → (url, fetched_time)
 
@@ -78,6 +93,8 @@ class MusicVideoClient:
         self._instances: list[str] = list(INVIDIOUS_SEED)
         self._instances_fetched_at: float = 0.0
         self._instance_refresh_lock = asyncio.Lock()
+        # Player clients to ask, head-of-list = the one that last worked.
+        self._clients: list[str] = list(PLAYER_CLIENTS)
 
     @property
     def configured(self) -> bool:
@@ -322,42 +339,92 @@ class MusicVideoClient:
 
     async def _resolve_stream(self, video_id: str,
                                session: aiohttp.ClientSession) -> str | None:
-        """Extract a direct stream URL via yt-dlp.
+        """Resolve a stream URL the browser can actually play, via yt-dlp.
 
-        Runs in a thread executor (blocking subprocess). Forces the plain
-        Android client: yt-dlp's default (Android VR) hands back DASH URLs
-        that googlevideo only serves for bounded Range requests under ~10 MB,
-        which a <video> element can't produce — Chromium's open-ended fetch
-        gets a 403 and the element reports a format error. The Android client
-        returns a progressive muxed stream (itag 18, 360p) that plays from a
-        plain src. Falls back through known binary locations.
+        Asks as each player client in turn (see PLAYER_CLIENTS) and takes
+        the first answer that passes _playable(). yt-dlp handing back a URL
+        proves nothing by itself: the default client's URL is well-formed
+        and answers 403 to the request a <video> element makes.
         """
         loop = asyncio.get_running_loop()
-        for ytdlp in _YTDLP_BINS:
-            try:
-                result = await loop.run_in_executor(
-                    None,
-                    lambda b=ytdlp: subprocess.run(
-                        [b, "--get-url",
-                         "--extractor-args", "youtube:player_client=android",
-                         "-f", "best[ext=mp4][height<=720]/best[height<=720]",
-                         "--no-playlist", "--quiet", "--no-warnings",
-                         "--", video_id],
-                        capture_output=True, text=True, timeout=30,
-                    ),
-                )
-                if result.returncode == 0:
-                    url = result.stdout.strip().split("\n")[0]
-                    if url:
-                        log.info("yt-dlp stream resolved for youtube/%s", video_id)
-                        return url
-                log.debug("yt-dlp %s exit %d: %s", ytdlp, result.returncode,
-                          result.stderr.strip()[:120])
-            except FileNotFoundError:
-                continue  # try next path
-            except Exception as e:
-                log.debug("yt-dlp %s failed: %s", ytdlp, e)
+        tried = []
+        for client in list(self._clients):
+            name = client or "default"
+            url, found = await loop.run_in_executor(
+                None, _ytdlp_stream_url, video_id, client)
+            if not found:
+                log.warning("yt-dlp is not installed — music videos are off")
+                return None
+            if not url:
+                tried.append(f"{name}: no stream")
                 continue
+            if not await self._playable(url, session):
+                tried.append(f"{name}: not fetchable")
+                continue
+            self._prefer_client(client)
+            log.info("yt-dlp stream resolved for youtube/%s (client %s)",
+                     video_id, name)
+            return url
 
-        log.info("yt-dlp not available or failed for youtube/%s", video_id)
+        log.info("No playable stream for youtube/%s (%s)",
+                 video_id, "; ".join(tried))
         return None
+
+    def _prefer_client(self, client: str) -> None:
+        """Ask as this client first next time — it is the one that works now."""
+        if self._clients and self._clients[0] == client:
+            return
+        self._clients = [client] + [c for c in self._clients if c != client]
+        log.info("yt-dlp player client now %s", client or "default")
+
+    async def _playable(self, url: str, session: aiohttp.ClientSession) -> bool:
+        """Would a <video> element get this stream?
+
+        Makes the request Chromium makes for media: a GET with an open-ended
+        Range. Only the status is read; leaving the block drops the body.
+        """
+        try:
+            async with session.get(
+                url, headers={"Range": "bytes=0-"},
+                timeout=aiohttp.ClientTimeout(total=8),
+            ) as resp:
+                return resp.status in (200, 206)
+        except Exception as e:
+            log.debug("Stream probe failed: %s", e)
+            return False
+
+
+def _ytdlp_stream_url(video_id: str, client: str) -> tuple[str | None, bool]:
+    """Ask yt-dlp for a stream URL as one player client. Blocking.
+
+    Returns (url or None, whether a yt-dlp binary was found at all), so the
+    caller can tell "YouTube gave this client nothing" from "there is no
+    yt-dlp here", which used to be logged as the same thing.
+    """
+    args = ["--get-url"]
+    if client:
+        args += ["--extractor-args", f"youtube:player_client={client}"]
+    args += ["-f", _STREAM_FORMAT, "--no-playlist", "--quiet",
+             "--no-warnings", "--", video_id]
+    for ytdlp in _YTDLP_BINS:
+        try:
+            result = subprocess.run([ytdlp] + args, capture_output=True,
+                                    text=True, timeout=30)
+        except FileNotFoundError:
+            continue  # not at this path — try the next
+        except Exception as e:
+            log.debug("yt-dlp %s failed: %s", ytdlp, e)
+            return None, True
+        # The first binary that exists gives the answer. The list is for
+        # finding yt-dlp, not for second opinions: asking an older copy
+        # further down what the current one just refused only costs time,
+        # once per player client.
+        if result.returncode == 0:
+            url = result.stdout.strip().split("\n")[0]
+            if url:
+                return url, True
+        log.debug("yt-dlp %s (client %s) exit %d: %s", ytdlp,
+                  client or "default", result.returncode,
+                  result.stderr.strip()[:120])
+        return None, True
+    return None, False
