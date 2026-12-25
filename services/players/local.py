@@ -27,14 +27,23 @@ import subprocess
 import sys
 import time
 
+import aiohttp
+
 # Ensure services/ is on the path for sibling imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lib.endpoints import router_url
 from lib.player_base import PlayerBase
 from lib.librespot import LibrespotClient, share_url_to_uri
 from lib.musickit import MusicKitBackend, build_queue, unavailable_reason
 from lib.timings import USER_ACTION_HORIZON
 
 IPC_SOCKET = '/tmp/beo-player-local.sock'
+
+ROUTER_STATUS_URL = router_url("/router/status")
+# How long to watch for the router to switch source after an Apple Music
+# start, and how often to look. The router gives the old source 3 s to stop.
+SOURCE_SWITCH_WAIT = 5.0
+SOURCE_SWITCH_POLL = 0.2
 
 logging.basicConfig(
     level=logging.INFO,
@@ -191,6 +200,7 @@ class LocalPlayer(PlayerBase):
         # is playing now, so a start that cannot work changes nothing.
         if not await self._musickit.prepare():
             return False
+        active_before = await self._router_active_source()
         await self._quiet_other_backends('musickit')
         # Claim the audio before play(), not after: MusicKit announces the
         # first track while play() is still being awaited, and an event from
@@ -205,7 +215,51 @@ class LocalPlayer(PlayerBase):
         self._current_playback_state = 'playing'
         logger.info("Playing via MusicKit: %s",
                     f"{len(queue['songs'])} songs" if 'songs' in queue else uri)
+        if active_before is not None:
+            self._spawn(self._announce_after_source_switch(active_before),
+                        name="musickit_announce")
         return True
+
+    async def _router_active_source(self) -> str | None:
+        """The router's active source id, '' for none, None if it did not say."""
+        if not self._session_ready():
+            return None
+        try:
+            async with self._http_session.get(
+                ROUTER_STATUS_URL, timeout=aiohttp.ClientTimeout(total=2),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                return (await resp.json()).get("active_source") or ""
+        except Exception as e:
+            logger.debug("Router status failed: %s", e)
+            return None
+
+    async def _announce_after_source_switch(self, active_before: str):
+        """Say the first track again once the source that started it is active.
+
+        A source registers as playing only after play() has returned, and the
+        router clears the previous source's metadata as it switches, expecting
+        the player to push the track right after. MusicKit announces the
+        first track while play() is still pending, so before the switch: it
+        was wiped, and the PLAYING view showed a running clock and nothing
+        else. go-librespot does not have the problem only because its
+        metadata event happens to arrive later.
+
+        This waits for the router's active source to actually change, not for
+        a guessed delay. If it never does, the same source started another
+        track, nothing was cleared, and there is nothing to repeat.
+        """
+        deadline = time.monotonic() + SOURCE_SWITCH_WAIT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(SOURCE_SWITCH_POLL)
+            active = await self._router_active_source()
+            if active and active != active_before:
+                break
+        else:
+            return
+        if self._active_backend == 'musickit' and self._musickit.track:
+            await self._on_musickit_event('track', self._musickit.track)
 
     async def pause(self) -> bool:
         if self._active_backend == 'musickit':

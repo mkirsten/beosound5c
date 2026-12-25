@@ -377,6 +377,49 @@ class TestLocalPlayerDispatch:
         caps = run(player.get_capabilities())
         assert "apple_music" not in caps and "apple_music_library" not in caps
 
+    def _announce(self, player, monkeypatch, before, then):
+        """Run the announce step against a router that reports ``then``."""
+        from players import local
+        monkeypatch.setattr(local, "SOURCE_SWITCH_POLL", 0.001)
+        monkeypatch.setattr(local, "SOURCE_SWITCH_WAIT", 0.05)
+        answers = iter(then)
+        last = [then[-1]]
+
+        async def active():
+            return next(answers, last[0])
+        player._router_active_source = active
+        sent = []
+
+        async def on_event(kind, data):
+            sent.append((kind, data))
+        player._on_musickit_event = on_event
+        player._active_backend = "musickit"
+        player._musickit.track = {"title": "Never Let Me Go"}
+        run(player._announce_after_source_switch(before))
+        return sent
+
+    def test_first_track_is_repeated_once_the_source_has_switched(self, player, monkeypatch):
+        """The router clears the old source's metadata as it switches, and
+        MusicKit announced the first track before that: a running clock and
+        no title. So it is said again, after the switch is seen to happen."""
+        sent = self._announce(player, monkeypatch, "spotify",
+                              ["spotify", "spotify", "apple_music"])
+        assert sent == [("track", {"title": "Never Let Me Go"})]
+
+    def test_the_gap_between_sources_is_not_taken_for_the_switch(self, player, monkeypatch):
+        """While the old source stops there is no active source at all.
+        Repeating the track then would put it ahead of the switch again."""
+        sent = self._announce(player, monkeypatch, "spotify", ["", "", "apple_music"])
+        assert len(sent) == 1
+
+    def test_nothing_is_repeated_when_the_source_did_not_change(self, player, monkeypatch):
+        sent = self._announce(player, monkeypatch, "apple_music", ["apple_music"])
+        assert sent == []
+
+    def test_nothing_is_repeated_if_the_router_stays_silent(self, player, monkeypatch):
+        sent = self._announce(player, monkeypatch, "spotify", [None])
+        assert sent == []
+
     def test_spotify_started_from_a_phone_stops_apple_music(self, player):
         """go-librespot reports 'playing' by itself when someone picks the
         BeoSound in the Spotify app. Two programmes must not mix."""
