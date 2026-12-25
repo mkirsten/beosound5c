@@ -377,6 +377,23 @@ class TestLocalPlayerDispatch:
         caps = run(player.get_capabilities())
         assert "apple_music" not in caps and "apple_music_library" not in caps
 
+    def test_spotify_started_from_a_phone_stops_apple_music(self, player):
+        """go-librespot reports 'playing' by itself when someone picks the
+        BeoSound in the Spotify app. Two programmes must not mix."""
+        player._active_backend = "musickit"
+        player._current_playback_state = "playing"
+        run(player._on_librespot_event("playing", {}))
+        assert ("stop",) in player._musickit.calls
+        assert player._active_backend == "librespot"
+
+    def test_librespot_going_quiet_does_not_stop_apple_music(self, player):
+        """It was paused to make way; its own state says nothing about the audio."""
+        player._active_backend = "musickit"
+        player._current_playback_state = "playing"
+        for event in ("paused", "stopped", "inactive"):
+            run(player._on_librespot_event(event, {}))
+        assert (player._active_backend, player._current_playback_state) == ("musickit", "playing")
+
     def test_late_events_from_a_stopped_backend_are_ignored(self, player):
         player._active_backend = "librespot"
         player._current_playback_state = "playing"
