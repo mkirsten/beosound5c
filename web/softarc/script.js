@@ -2126,6 +2126,9 @@ class ArcList {
             } else if (this.viewMode === 'child') {
                 const trackIdx = Math.round(this.currentIndex);
                 cmdPayload = { command: 'play_playlist', playlist_id: this.selectedParent.id, track_index: trackIdx };
+                // The service's list may have changed since this one was loaded
+                const uri = this.selectedParent[this.config.parentKey]?.[trackIdx]?.uri;
+                if (uri) cmdPayload.track_uri = uri;
             }
 
             if (cmdPayload) {
