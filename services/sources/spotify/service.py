@@ -1143,7 +1143,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             return web.json_response({"error": "not configured"}, status=503)
         try:
             token = await self.auth.get_token()
-            remaining = max(0, int(self.auth._token_expiry - time.monotonic()))
+            remaining = self.auth.token_seconds_left
             return web.json_response({
                 "access_token": token,
                 "expires_in": remaining,
