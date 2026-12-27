@@ -462,7 +462,7 @@
 
     "visualizer": {
       "type": "object",
-      "description": "VISUALIZER view tuning. Optional — the defaults are sensible and the view works without this section. The view itself is added as a menu entry with a url, not here.",
+      "description": "Turns on the visualizer feed, the audio measurements behind the VU, lake and MilkDrop backdrops of PLAYING. The section itself is the switch: an empty object is enough, and without it the feed is off and those backdrops are not offered. The properties only tune it.",
       "properties": {
         "bands": {
           "type": "integer",
