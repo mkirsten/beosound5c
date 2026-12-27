@@ -121,7 +121,9 @@ OPTIONAL_SOURCES=(
     "NEWS|beo-source-news.service|📰|News source"
     "RADIO|beo-source-radio.service|📻|Radio Browser source"
     "AIRPLAY|beo-source-airplay.service|📶|AirPlay source"
-    "VISUALIZER|beo-visualizer.service|📊|Visualizer feed"
-    # Not a menu key: the config section, whose inputs the menu names freely.
+    # Not menu keys: config sections. The audio inputs' menu entries are
+    # named freely, and the visualizer has no menu entry at all, it draws
+    # behind PLAYING.
     "audio_inputs|beo-source-inputs.service|🎚️|Audio inputs"
+    "visualizer|beo-visualizer.service|📊|Visualizer feed"
 )

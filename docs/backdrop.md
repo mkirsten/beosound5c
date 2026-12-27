@@ -74,9 +74,15 @@ in the PowerLink/MasterLink domain, so the meters show programme level rather
 than listening level. Turning the volume down does not drop the needles, which
 is what a VU meter should do.
 
-```bash
-sudo systemctl enable --now beo-visualizer
+It is off until `config.json` has a `visualizer` section, which may be empty:
+
+```json
+"visualizer": {}
 ```
+
+The section is what keeps it on. Services are switched on and off from the
+config whenever the settings page saves, so a feed started by hand with
+`systemctl` is stopped again at the next save.
 
 Needs `pw-record` (`pipewire-bin`) and NumPy (`python3-numpy`); the installer
 pulls both in. Without it the four modes simply are not in the list.

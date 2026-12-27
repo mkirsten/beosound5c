@@ -1,5 +1,5 @@
 [Unit]
-Description=BeoSound5c Visualizer feed (audio measurements for the VISUALIZER view)
+Description=BeoSound5c Visualizer feed (audio measurements for the PLAYING backdrops)
 After=network-online.target sound.target
 Wants=network-online.target
 OnFailure=beo-notify-failure@%n.service
