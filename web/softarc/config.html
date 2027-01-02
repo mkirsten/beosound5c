@@ -519,7 +519,64 @@ function renderPlayer(cfg) {
             </div>
             <div id="cfg-player-results" class="cfg-discover-list"></div>
         </div>
+        <div id="cfg-line-in-cond" class="cfg-cond${p.type==='sonos'?' show':''}">
+            <label style="margin-top:12px">Picture for Line-in</label>
+            <div class="input-row" style="align-items:center">
+                <img id="cfg-line-in-img" alt="" src="${API}/config/line-in-picture?t=${Date.now()}"
+                     style="display:none;width:64px;height:64px;object-fit:cover;border-radius:4px"
+                     onload="showLineInPicture(true)" onerror="showLineInPicture(false)">
+                <input id="cfg-line-in-file" type="file" accept="image/*" style="display:none"
+                       onchange="uploadLineInPicture(this)">
+                <button type="button" class="btn-subtle" onclick="document.getElementById('cfg-line-in-file').click()">Choose picture</button>
+                <button type="button" class="btn-subtle" id="cfg-line-in-remove" style="display:none" onclick="sendLineInPicture(null)">Remove</button>
+            </div>
+            <div class="hint" id="cfg-line-in-status">Shown instead of cover art when the Sonos plays Line-in. Saved at once.</div>
+        </div>
     </div>`;
+}
+
+function showLineInPicture(has) {
+    document.getElementById('cfg-line-in-img').style.display = has ? '' : 'none';
+    document.getElementById('cfg-line-in-remove').style.display = has ? '' : 'none';
+}
+
+// Shrunk here: a photo from a phone is larger than the device accepts.
+async function uploadLineInPicture(input) {
+    const file = input.files[0];
+    input.value = '';   // so the same file can be chosen again
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    try {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        const scale = Math.min(1, 1000 / Math.max(img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85));
+        await sendLineInPicture(blob);
+    } catch (e) {
+        document.getElementById('cfg-line-in-status').textContent = 'This browser cannot read that picture. Try a JPEG or PNG.';
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
+// null removes the picture
+async function sendLineInPicture(blob) {
+    const status = document.getElementById('cfg-line-in-status');
+    try {
+        const resp = await fetch(API + '/config/line-in-picture', {
+            method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob || '',
+        });
+        if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).message || 'Could not save the picture');
+        status.textContent = blob ? 'Saved. Shown the next time Line-in starts.' : 'Removed.';
+        document.getElementById('cfg-line-in-img').src = `${API}/config/line-in-picture?t=${Date.now()}`;
+    } catch (e) {
+        status.textContent = e.message;
+    }
 }
 
 function renderVolume(cfg) {
@@ -1527,6 +1584,7 @@ function setupListeners() {
     document.getElementById('cfg-player-type')?.addEventListener('change', e => {
         const show = NETWORK_PLAYER_TYPES.includes(e.target.value);
         document.getElementById('cfg-player-ip-cond').classList.toggle('show', show);
+        document.getElementById('cfg-line-in-cond').classList.toggle('show', e.target.value === 'sonos');
         const r = document.getElementById('cfg-player-results');
         if (r) { r.innerHTML = ''; r.classList.remove('show'); }
         updateVolumeOptions();

@@ -78,6 +78,7 @@ def track_key(track_uri: str) -> str:
 
 # Ensure services/ is on the path for sibling imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lib import line_in_picture
 from lib.active_target import effective_player_ip
 from lib.config import cfg
 from lib.player_base import PlayerBase
@@ -1640,7 +1641,18 @@ class MediaServer(PlayerBase):
             artwork_base64 = None
             artwork_size = None
 
-            if artwork_url:
+            # Line-in has no cover: show the picture chosen on the setup page
+            picture = None
+            if (track_info.get('uri') or '').startswith(line_in_picture.LINE_IN_SCHEME):
+                try:
+                    picture = await loop.run_in_executor(executor, line_in_picture.load)
+                except Exception as e:
+                    logger.warning("Could not read the Line-in picture: %s", e)
+
+            if picture:
+                artwork_base64 = picture['base64']
+                artwork_size = picture['size']
+            elif artwork_url:
                 try:
                     artwork_result = await self.sonos_viewer.fetch_artwork_async(artwork_url)
                     if artwork_result:

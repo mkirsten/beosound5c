@@ -11,6 +11,7 @@ import unicodedata
 import logging
 import aiohttp
 from aiohttp import web, ClientSession
+from lib import line_in_picture
 from lib.background_tasks import BackgroundTaskSet
 from lib.transport import Transport
 from lib.config import cfg
@@ -1216,6 +1217,44 @@ async def _write_secrets(updates: dict) -> bool:
     except Exception as e:
         logger.error('Secrets write failed (%s): %s', SECRETS_PATH, e)
         return False
+
+
+async def handle_line_in_picture(request):
+    """/config/line-in-picture — the picture shown while Sonos plays Line-in.
+
+    GET returns it (404 if none is chosen), POST stores the image in the body,
+    and POST with an empty body removes it. Under /config because beo-http
+    passes that prefix on to us."""
+    if not request_origin_ok(request):
+        return _forbidden_cross_origin(request, f'{request.method} /config/line-in-picture')
+    cors = _cors_headers(request)
+    if request.method == 'OPTIONS':
+        return web.Response(headers={
+            **cors,
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+        })
+    if request.method == 'GET':
+        if not os.path.isfile(line_in_picture.path()):
+            return web.Response(status=404, headers=cors)
+        return web.FileResponse(line_in_picture.path(),
+                                headers={**cors, 'Cache-Control': 'no-store'})
+    data = await request.read()   # aiohttp refuses more than 1 MB
+    loop = asyncio.get_running_loop()
+    try:
+        if data:
+            await loop.run_in_executor(None, line_in_picture.save, data)
+        else:
+            await loop.run_in_executor(None, line_in_picture.remove)
+    except ValueError as e:
+        return web.json_response({'status': 'error', 'message': str(e)},
+                                 status=400, headers=cors)
+    except OSError as e:
+        logger.error('Could not store the Line-in picture: %s', e)
+        return web.json_response({'status': 'error', 'message': 'Could not store the picture'},
+                                 status=500, headers=cors)
+    logger.info('Line-in picture %s', 'stored' if data else 'removed')
+    return web.json_response({'status': 'ok'}, headers=cors)
 
 
 async def handle_config_save(request):
@@ -2842,6 +2881,9 @@ async def main():
     app.router.add_options('/config/test-ha', handle_ha_test)
     app.router.add_post('/config', handle_config_save)
     app.router.add_options('/config', handle_config_save)
+    app.router.add_get('/config/line-in-picture', handle_line_in_picture)
+    app.router.add_post('/config/line-in-picture', handle_line_in_picture)
+    app.router.add_options('/config/line-in-picture', handle_line_in_picture)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     http_site = web.TCPSite(runner, '0.0.0.0', 8767)

@@ -16,7 +16,7 @@ install_librespot() {
     case "$ARCH" in
         aarch64) ARCH="arm64" ;;
         armv7l)  ARCH="armv6" ;;  # go-librespot uses armv6 for 32-bit ARM
-        x86_64)  ARCH="amd64" ;;
+        x86_64)  ;;  # the release file is named x86_64, not amd64
         *)
             log_warn "Unsupported architecture: $ARCH — skipping go-librespot"
             return

@@ -38,6 +38,10 @@ Only one player is active — determined by `player.type` in config.json. The ty
 
 > **Experimental players not yet validated on hardware:** WiiM/LinkPlay, B&O Mozart, and B&O ASE. Multiroom grouping and "Play here" targeting (see [SPEAKERS](#speakers-multiroom--experimental)) are likewise experimental on BlueSound, HEOS, WiiM, and Mozart; only Sonos grouping is field-proven. ASE ships as a standalone player (no grouping) until its Beolink API is confirmed.
 
+### A picture for Sonos Line-in
+
+Line-in has no cover art, so PLAYING shows an empty cover. To show a picture of your own, such as your turntable, open the setup page, go to **Player** and use **Choose picture** under *Picture for Line-in*. It is shown the next time Line-in starts.
+
 ## Source Compatibility
 
 Sources check the player's capabilities at startup to determine how to play content.
