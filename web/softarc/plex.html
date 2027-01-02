@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="splash.css">
     <link rel="stylesheet" href="../assets/phosphor/phosphor.css">
+    <link rel="stylesheet" href="browse-list.css">
     <style>:root { --splash-accent: #E5A00D; }</style>
 </head>
 <body>
@@ -24,6 +25,9 @@
     <script src="../js/emulator-bridge.js"></script>
     <script src="../assets/qrcode.min.js"></script>
     <script src="script.js"></script>
+    <script src="smooth-list.js"></script>
+    <script src="playlist-browse.js"></script>
+    <script src="browse-list.js"></script>
     <script>
         document.addEventListener('DOMContentLoaded', async () => {
             const PLEX_URL = getServiceUrl('plexServiceUrl', 8778);
@@ -223,7 +227,7 @@
                 }
             };
 
-            const arcList = new ArcList(plexConfig);
+            const arcList = new BrowseArcList(plexConfig);
             window.arcListInstance = arcList;
         }
     </script>

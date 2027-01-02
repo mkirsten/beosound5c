@@ -34,6 +34,8 @@ const ArcMath = (() => {
      * @param {number} [opts.scaleFactor=0.15]  - Scale falloff per unit distance.
      * @param {number} [opts.scaleFloor=0.4]    - Minimum scale.
      * @param {number} [opts.padding=20]         - Vertical gap between items.
+     * @param {Object} [opts.wheel]              - Put the items on a circle round
+     *        the wheel instead; see getWheelPosition.
      * @returns {{ x: number, y: number, scale: number, opacity: number }}
      */
     function getItemPosition(actualRelativePos, opts = {}) {
@@ -48,10 +50,37 @@ const ArcMath = (() => {
         const padding           = opts.padding ?? 20;
 
         const scale = Math.max(scaleFloor, 1.0 - absPos * scaleFactor);
+        if (opts.wheel) return getWheelPosition(actualRelativePos, scale, opts.wheel);
         const x     = baseXOffset + absPos * maxRadius * horizontalMult;
         const y     = actualRelativePos * (baseItemSize * scale + padding);
 
         return { x, y, scale, opacity: 1 };
+    }
+
+    /**
+     * An item whose picture sits on a circle round the wheel, one equal step
+     * of the circle from the next: turning the list turns the circle.
+     *
+     * @param {number} relativePos - Distance from center (fractional, negative=above).
+     * @param {number} scale
+     * @param {Object} wheel
+     * @param {number} wheel.x       - Centre of the wheel, from the middle of the list.
+     * @param {number} wheel.y
+     * @param {number} wheel.radius  - From there to the middle of the pictures.
+     * @param {number} wheel.step    - Degrees between one item and the next.
+     * @param {number} wheel.picture - From the middle of an item to the middle of
+     *        its picture, at full size.
+     */
+    function getWheelPosition(relativePos, scale, wheel) {
+        // Past the side of the circle an item would come back the other way
+        const degrees = Math.max(-90, Math.min(90, relativePos * wheel.step));
+        const angle = degrees * Math.PI / 180;
+        return {
+            x: wheel.x - wheel.radius * Math.cos(angle) - wheel.picture * scale,
+            y: wheel.y + wheel.radius * Math.sin(angle),
+            scale,
+            opacity: 1,
+        };
     }
 
     /**
@@ -105,3 +134,4 @@ const ArcMath = (() => {
 
 // Export for both module and script contexts
 if (typeof window !== 'undefined') window.ArcMath = ArcMath;
+if (typeof module !== 'undefined' && module.exports) module.exports = { ArcMath };
