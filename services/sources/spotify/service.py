@@ -36,6 +36,7 @@ from pkce import (
 )
 
 from lib.config import cfg
+from lib.librespot_config import spotify_connect_name
 from lib.source_base import _action_ts_ctx, SourceBase
 from lib.digit_playlists import (
     DigitPlaylistMixin,
@@ -1153,6 +1154,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
                 "player_type": player_type,
                 "web_api_ready": web_api_ready,
                 "spotify_connect_ready": spotify_connect_ready,
+                "connect_name": spotify_connect_name(cfg("device") or ""),
                 "setup_url": self._build_setup_url(),
             }
         }, headers=self._cors_headers())
@@ -1163,7 +1165,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             return web.json_response({"error": "not configured"}, status=503)
         try:
             token = await self.auth.get_token()
-            remaining = max(0, int(self.auth._token_expiry - time.monotonic()))
+            remaining = self.auth.token_seconds_left
             return web.json_response({
                 "access_token": token,
                 "expires_in": remaining,

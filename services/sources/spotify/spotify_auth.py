@@ -40,6 +40,17 @@ REFRESH_TOKEN_TTL = 180 * 86400
 REAUTH_WARN_AFTER = 150 * 86400
 
 
+def _token_clock():
+    """Seconds on a clock that keeps running while the computer sleeps.
+
+    time.monotonic() stands still during suspend on Linux, so a token fetched
+    before a night's sleep still looked fresh in the morning, and Spotify
+    answered 401 to everything."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
+
+
 class SpotifyReauthRequired(Exception):
     """The stored refresh token is expired/revoked (``invalid_grant``).
 
@@ -207,7 +218,7 @@ class SpotifyAuth:
         self._client_id = client_id
         self._refresh_token = refresh_token
         self._access_token = access_token
-        self._token_expiry = time.monotonic() + expires_in - 300 if access_token else 0
+        self._token_expiry = _token_clock() + expires_in - 300 if access_token else 0
         if scope is not None:
             self._scope = scope
         if authorized_at is not None:
@@ -259,9 +270,20 @@ class SpotifyAuth:
                     "grant. Re-authenticate via /setup within ~%d days "
                     "to avoid interruption.", int(age / 86400), days_left)
 
+    @property
+    def token_seconds_left(self):
+        """Seconds until get_token() replaces the current token."""
+        return max(0, int(self._token_expiry - _token_clock()))
+
+    def reject_token(self, token):
+        """Spotify refused ``token``: the next get_token() fetches a new one.
+        Does nothing if it has been replaced already."""
+        if token == self._access_token:
+            self._token_expiry = 0
+
     async def get_token(self):
         """Get a valid access token, refreshing if needed."""
-        if self._access_token and time.monotonic() < self._token_expiry:
+        if self._access_token and _token_clock() < self._token_expiry:
             return self._access_token
         return await self._refresh()
 
@@ -282,7 +304,7 @@ class SpotifyAuth:
         async with self._refresh_lock:
             # Re-check after acquiring the in-process lock — another
             # coroutine may have already refreshed while we waited.
-            if self._access_token and time.monotonic() < self._token_expiry:
+            if self._access_token and _token_clock() < self._token_expiry:
                 return self._access_token
 
             if not self._client_id or not self._refresh_token:
@@ -322,7 +344,7 @@ class SpotifyAuth:
                 log.info("Refresh token rotated")
 
             self._access_token = result['access_token']
-            self._token_expiry = time.monotonic() + result.get('expires_in', 3600) - 300
+            self._token_expiry = _token_clock() + result.get('expires_in', 3600) - 300
 
             if self.revoked:
                 self.revoked = False
@@ -390,9 +412,20 @@ class RemoteSpotifyAuth:
         self._access_token = None
         self._token_expiry = 0
 
+    @property
+    def token_seconds_left(self):
+        """Seconds until get_token() replaces the current token."""
+        return max(0, int(self._token_expiry - _token_clock()))
+
+    def reject_token(self, token):
+        """Spotify refused ``token``: the next get_token() fetches a new one.
+        Does nothing if it has been replaced already."""
+        if token == self._access_token:
+            self._token_expiry = 0
+
     async def get_token(self):
         """Fetch token from master, with in-memory caching."""
-        if self._access_token and time.monotonic() < self._token_expiry:
+        if self._access_token and _token_clock() < self._token_expiry:
             return self._access_token
         if not self._session:
             self._session = aiohttp.ClientSession()
@@ -409,7 +442,7 @@ class RemoteSpotifyAuth:
                 data = await resp.json()
                 self._access_token = data['access_token']
                 # Cache with buffer — re-fetch 5 min before master's expiry
-                self._token_expiry = time.monotonic() + data.get('expires_in', 3600) - 300
+                self._token_expiry = _token_clock() + data.get('expires_in', 3600) - 300
                 self.revoked = False
                 log.info("Token fetched from master (expires in %ds)", data.get('expires_in', 0))
                 return self._access_token
