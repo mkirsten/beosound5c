@@ -76,6 +76,7 @@ class PowerLinkVolume(VolumeAdapter):
                 json={"on": True, "volume": self._default_volume},
                 timeout=aiohttp.ClientTimeout(total=3.0),
             ) as resp:
+                resp.raise_for_status()
                 self._cached_on = True
                 logger.info("PowerLink power on (vol %d): HTTP %d",
                             self._default_volume, resp.status)

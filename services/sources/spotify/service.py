@@ -36,6 +36,7 @@ from pkce import (
 )
 
 from lib.config import cfg
+from lib.librespot_config import spotify_connect_name
 from lib.source_base import _action_ts_ctx, SourceBase
 from lib.digit_playlists import (
     DigitPlaylistMixin,
@@ -428,6 +429,19 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             log.info("Activate: no history, starting first playlist")
             await self._play_playlist(self.playlists[0]['id'], track_index=0)
 
+    def _index_of_chosen(self, playlist_id, index, track_uri):
+        """Where the song chosen on the screen is in our list now, or None.
+
+        The screen's list can be older than ours: songs liked since then have
+        pushed its positions along. A playlist can hold a song twice, so the
+        place nearest to ``index`` is the one meant."""
+        for pl in self.playlists:
+            if pl.get('id') == playlist_id:
+                places = [i for i, t in enumerate(pl.get('tracks', []))
+                          if t.get('uri') == track_uri]
+                return min(places, key=lambda i: abs(i - index), default=None)
+        return index   # not a list we know; leave it as it was
+
     def _find_track_index(self, playlist_id, track_uri):
         """Find the index of a track URI in a playlist. Returns 0 if not found."""
         if not track_uri:
@@ -540,6 +554,13 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
         elif cmd == 'play_playlist':
             playlist_id = data.get('playlist_id', '')
             track_index = data.get('track_index')
+            track_uri = data.get('track_uri')
+            if track_uri and track_index is not None:
+                track_index = self._index_of_chosen(playlist_id, track_index, track_uri)
+                if track_index is None:
+                    log.info("%s is no longer in %s; playing it alone", track_uri, playlist_id)
+                    await self._play_track(track_uri, action_ts=action_ts)
+                    return {'state': self.state}
             shuffle = data.get('shuffle', False)
             if shuffle and track_index is None:
                 # Shuffle: pick a random starting track
@@ -1133,6 +1154,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
                 "player_type": player_type,
                 "web_api_ready": web_api_ready,
                 "spotify_connect_ready": spotify_connect_ready,
+                "connect_name": spotify_connect_name(cfg("device") or ""),
                 "setup_url": self._build_setup_url(),
             }
         }, headers=self._cors_headers())
@@ -1143,7 +1165,7 @@ class SpotifyService(DigitPlaylistMixin, SourceBase):
             return web.json_response({"error": "not configured"}, status=503)
         try:
             token = await self.auth.get_token()
-            remaining = max(0, int(self.auth._token_expiry - time.monotonic()))
+            remaining = self.auth.token_seconds_left
             return web.json_response({
                 "access_token": token,
                 "expires_in": remaining,
