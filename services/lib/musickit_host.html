@@ -1,0 +1,179 @@
+<!doctype html>
+<!--
+  MusicKit host page — Apple's web player, driven by beo-player-local.
+
+  Loaded by the headless Chromium that services/lib/musickit.py starts.
+  Nobody ever sees or clicks this page. It takes commands over a WebSocket
+  and reports what is playing back the same way.
+-->
+<meta charset="utf-8">
+<title>BeoSound 5c MusicKit host</title>
+<script>
+'use strict';
+
+let ws = null;
+let music = null;
+let session = null;
+let lastTime = 0;
+
+function send(msg) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+function note(message) { send({type: 'log', message: String(message)}); }
+function describe(e) {
+    return {message: String(e && (e.message || e.name || e)), code: (e && e.errorCode) || null};
+}
+
+// MusicKit keeps a signed-in session in localStorage under the developer
+// token's team id: the user token, and the account's storefront. Writing the
+// same two entries before it loads makes this browser look signed in, with
+// no login page. Setting only the token (music.musicUserToken) is not
+// enough: MusicKit then assumes the "us" storefront and refuses to play
+// anything from another one (assertUserStorefront, CONTENT_EQUIVALENT).
+function seedSession(s) {
+    const body = s.developer_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const team = JSON.parse(atob(body)).iss;
+    const prefix = ('music.' + team).toLowerCase();
+    localStorage.setItem(prefix + '.media-user-token', s.user_token);
+    localStorage.setItem(prefix + '.itua', s.storefront);
+}
+
+async function widevineWorks() {
+    try {
+        const access = await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+            initDataTypes: ['cenc'],
+            audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}],
+        }]);
+        await access.createMediaKeys();
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function stateName(state) {
+    const S = MusicKit.PlaybackStates;
+    if (state === S.playing) return 'playing';
+    if (state === S.paused) return 'paused';
+    if (state === S.stopped || state === S.ended || state === S.completed || state === S.none) return 'stopped';
+    return null;  // loading, seeking, waiting, stalled: in between, say nothing
+}
+
+function reportTrack() {
+    const item = music.nowPlayingItem;
+    if (!item) return;
+    let artwork = '';
+    try {
+        if (item.artwork) artwork = MusicKit.formatArtworkURL(item.artwork, 600, 600);
+    } catch (e) { /* no artwork is fine */ }
+    const attrs = item.attributes || {};
+    send({
+        type: 'track',
+        id: item.id,
+        title: item.title || attrs.name || '',
+        artist: item.artistName || attrs.artistName || '',
+        album: item.albumName || attrs.albumName || '',
+        artwork: artwork,
+        duration_ms: item.playbackDuration || attrs.durationInMillis || 0,
+        url: attrs.url || ('https://music.apple.com/' + session.storefront + '/song/' + item.id),
+    });
+}
+
+async function startQueue(msg) {
+    const start = msg.start || 0;
+    if (msg.playlist) return music.setQueue({playlist: msg.playlist, startWith: start});
+    if (msg.album) return music.setQueue({album: msg.album, startWith: start});
+    try {
+        return await music.setQueue({songs: msg.songs, startWith: start});
+    } catch (e) {
+        // One song that has left the catalogue fails the whole lookup.
+        // Play the one that was asked for rather than nothing.
+        if (msg.songs.length < 2) throw e;
+        note('queue of ' + msg.songs.length + ' failed (' + describe(e).message + '), playing the chosen song alone');
+        return music.setQueue({song: msg.songs[start]});
+    }
+}
+
+const commands = {
+    async play(msg) { await startQueue(msg); await music.play(); },
+    async pause() { await music.pause(); },
+    async resume() { await music.play(); },
+    async next() { await music.skipToNextItem(); },
+    async prev() { await music.skipToPreviousItem(); },
+    async stop() { await music.stop(); },
+};
+
+async function onCommand(msg) {
+    if (msg.cmd === 'reload') { location.reload(); return; }
+    const run = commands[msg.cmd];
+    if (!run) { send({type: 'reply', id: msg.id, ok: false, error: 'unknown command'}); return; }
+    try {
+        await run(msg);
+        send({type: 'reply', id: msg.id, ok: true});
+    } catch (e) {
+        const d = describe(e);
+        send({type: 'reply', id: msg.id, ok: false, error: d.message, code: d.code});
+    }
+}
+
+function connect(hello) {
+    ws = new WebSocket('ws://' + location.host + '/musickit/ws');
+    ws.onopen = () => send(hello);
+    ws.onmessage = (ev) => onCommand(JSON.parse(ev.data));
+    // The player restarting drops the socket. Come back for the next one.
+    ws.onclose = () => setTimeout(() => connect(hello), 2000);
+}
+
+async function boot() {
+    const hello = {type: 'ready', authorized: false, widevine: false, storefront: null, version: null};
+    try {
+        session = await (await fetch('/musickit/session')).json();
+        if (!session.developer_token || !session.user_token) throw new Error('Apple Music is not set up');
+        seedSession(session);
+        hello.widevine = await widevineWorks();
+
+        await new Promise((resolve, reject) => {
+            document.addEventListener('musickitloaded', resolve, {once: true});
+            const tag = document.createElement('script');
+            tag.src = 'https://js-cdn.music.apple.com/musickit/v3/musickit.js';
+            tag.onerror = () => reject(new Error('could not load MusicKit from Apple'));
+            document.head.appendChild(tag);
+        });
+        await MusicKit.configure({
+            developerToken: session.developer_token,
+            app: {name: 'BeoSound 5c', build: '1.0'},
+        });
+        music = MusicKit.getInstance();
+        if (!music.isAuthorized) music.musicUserToken = session.user_token;
+        music.volume = 1;  // the BeoSound's own volume is applied downstream
+
+        music.addEventListener('nowPlayingItemDidChange', reportTrack);
+        music.addEventListener('playbackStateDidChange', (ev) => {
+            const name = stateName(ev.state);
+            if (name) send({type: 'state', state: name});
+        });
+        music.addEventListener('playbackTimeDidChange', () => {
+            const now = Date.now();
+            if (now - lastTime < 1000) return;
+            lastTime = now;
+            send({
+                type: 'time',
+                position_ms: Math.round(music.currentPlaybackTime * 1000),
+                duration_ms: Math.round(music.currentPlaybackDuration * 1000),
+            });
+        });
+        music.addEventListener('mediaPlaybackError', (ev) => {
+            send(Object.assign({type: 'error'}, describe(ev)));
+        });
+
+        hello.authorized = !!music.isAuthorized;
+        hello.storefront = music.storefrontCountryCode;
+        hello.version = MusicKit.version;
+    } catch (e) {
+        hello.error = describe(e).message;
+    }
+    connect(hello);
+}
+
+boot();
+</script>

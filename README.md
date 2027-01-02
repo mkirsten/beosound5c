@@ -92,6 +92,7 @@ touch ~/beosound5c/NO_TELEMETRY
 ## Documentation
 
 - [Audio, players & sources](docs/audio-setup.md) — player types, source compatibility, Spotify setup, volume adapters
+- [Apple Music](docs/apple-music.md) — which players can play it, and how the local player does
 - [Home Assistant integration](docs/home-assistant.md) — MQTT, webhooks, automation examples
 - [Remotes & IR](docs/remotes.md) — BeoRemote One pairing, IR source buttons, Beo6
 - [Screen mirroring](docs/cast.md) — show the interface on a TV over Google Cast
