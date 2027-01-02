@@ -33,6 +33,7 @@ def svc():
     async def post(title="", **kw):
         s.shown.append((title, _action_ts_ctx.get() or s._action_ts))
     s.post_media_update = post
+    s._spawn = lambda coro, name=None: coro.close()   # the queue isn't tested here
     return s
 
 

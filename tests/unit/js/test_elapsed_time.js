@@ -129,3 +129,33 @@ describe('every place the text appears', () => {
                      'an unchanged string was announced as a change');
     });
 });
+
+describe('when the player cannot see Spotify Connect', () => {
+    async function pollWith(activeSource) {
+        const asked = [];
+        global.window.uiStore = { activeSource };
+        global.getServiceUrl = (key) => `http://${key}`;
+        global.fetch = async (url) => {
+            asked.push(url);
+            const d = url.endsWith('/player/position') ? { supported: false }
+                : { supported: true, position_ms: 42_000, duration_ms: 200_000, state: 'playing' };
+            return { ok: true, json: async () => d };
+        };
+        elapsed.start();
+        await new Promise((r) => setTimeout(r, 10));
+        const pos = elapsed.position();
+        elapsed.stop();
+        return { asked, pos };
+    }
+
+    it('asks the Spotify source', async () => {
+        const { pos } = await pollWith('spotify');
+        assert.equal(pos.positionMs, 42_000);
+    });
+
+    it('does not use Spotify\'s position for another source', async () => {
+        const { asked, pos } = await pollWith('radio');
+        assert.equal(pos, null);
+        assert.equal(asked.length, 1);
+    });
+});
