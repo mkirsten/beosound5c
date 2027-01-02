@@ -126,10 +126,6 @@ HA_TOKEN=""
 MQTT_USER=""
 MQTT_PASSWORD=""
 
-# Tailscale auth key for remote support (optional)
-# Generate at: https://login.tailscale.com/admin/settings/keys
-TAILSCALE_AUTH_KEY=""
-
 # Apple Music developer token of your own (optional). Leave empty to fetch
 # one from the Music Assistant project automatically.
 APPLE_MUSIC_DEV_TOKEN=""

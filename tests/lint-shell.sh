@@ -25,7 +25,7 @@ fi
 scripts=()
 while IFS= read -r f; do
     [ -f "$f" ] && scripts+=("$f")
-done < <(git ls-files '*.sh' 'tools/bs5c-support')
+done < <(git ls-files '*.sh')
 
 printf 'Linting %d scripts\n' "${#scripts[@]}"
 

@@ -25,6 +25,7 @@ API = "https://api.spotify.com/v1"
 
 
 DEFAULT_BLOCK = 60   # seconds to leave Spotify alone after a 429 without Retry-After
+TOKEN_RETRY_INTERVAL = 30   # seconds between new tokens fetched because of a 401
 
 
 class SpotifyUnavailable(Exception):
@@ -33,6 +34,7 @@ class SpotifyUnavailable(Exception):
 
 class SpotifyConnect:
     _blocked_until = 0.0
+    _next_token_retry = 0.0
 
     @property
     def blocked(self) -> bool:
@@ -68,14 +70,26 @@ class SpotifyConnect:
 
     async def _req(self, method: str, path: str, *, params=None, body=None):
         """Return (status, parsed_json_or_None). Never raises. While blocked,
-        answers 429 without asking Spotify."""
+        answers 429 without asking Spotify. If Spotify refuses the access
+        token (401), asks once more with a new one."""
+        status, data, token = await self._send(method, path, params, body)
+        if status == 401 and time.monotonic() >= self._next_token_retry:
+            # Not for every request: a new token may be refused as well.
+            self._next_token_retry = time.monotonic() + TOKEN_RETRY_INTERVAL
+            log.warning("Spotify refused the access token; getting a new one")
+            self._auth.reject_token(token)
+            status, data, _ = await self._send(method, path, params, body)
+        return status, data
+
+    async def _send(self, method, path, params, body):
+        """One request: (status, parsed_json_or_None, token used)."""
         if self.blocked:
-            return 429, None
+            return 429, None, None
         try:
             token = await self._auth.get_token()
         except Exception as e:
             log.warning("Spotify Connect: no token: %s", e)
-            return 0, None
+            return 0, None, None
         try:
             async with self._get_session().request(
                 method, f"{API}{path}", params=params, json=body,
@@ -90,14 +104,15 @@ class SpotifyConnect:
                         data = json.loads(text)
                     except ValueError:
                         data = None
-                return resp.status, data
+                return resp.status, data, token
         except Exception as e:
             log.warning("Spotify Connect %s %s failed: %s", method, path, e)
-            return 0, None
+            return 0, None, token
 
     async def list_devices(self) -> list:
         status, data = await self._req("GET", "/me/player/devices")
         if status != 200 or not data:
+            log.warning("Spotify Connect: couldn't list devices (HTTP %s)", status)
             return []
         return data.get("devices", [])
 

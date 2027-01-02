@@ -19,6 +19,7 @@ from lib.endpoints import (
     ROUTER_BROADCAST,
     ROUTER_EVENT,
     ROUTER_OUTPUT_OFF,
+    ROUTER_PAUSE_LOCAL,
     ROUTER_TOUCH,
     ROUTER_RESYNC,
 )
@@ -2629,11 +2630,11 @@ def parse_report(rep: list, loop=None):
                 logger.info("Power button action triggered")
                 toggle_backlight()
                 do_click()
-                # Power off speakers when screen turns off (speakers power on via playback)
+                # Screen off: pause what plays here, power off the speakers
+                # (they power on via playback)
                 if not is_backlight_on():
                     try:
-                        asyncio.run_coroutine_threadsafe(
-                            _output_power(ROUTER_OUTPUT_OFF), loop)
+                        asyncio.run_coroutine_threadsafe(_standby_press_off(), loop)
                     except Exception:
                         pass
                 last_power_press_time = current_time
@@ -2663,6 +2664,11 @@ async def _send_all_standby():
     except Exception as e:
         logger.warning('All-standby forward failed: %s', e)
 
+
+async def _standby_press_off():
+    """Short press turned the screen off: pause the music, then the speakers."""
+    await _output_power(ROUTER_PAUSE_LOCAL)
+    await _output_power(ROUTER_OUTPUT_OFF)
 
 async def _output_power(url):
     """Fire-and-forget call to router output power endpoint."""

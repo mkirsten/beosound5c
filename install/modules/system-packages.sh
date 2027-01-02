@@ -58,13 +58,6 @@ install_system_packages() {
     apt-get install -y \
         espeak-ng
 
-    # Tailscale is NOT installed here. Remote support is a thing you opt into,
-    # not something every device should carry a daemon for — `bs5c-support`
-    # installs it the first time you actually start a session.
-    # Install bs5c-support command
-    cp "$INSTALL_DIR/tools/bs5c-support" /usr/local/bin/bs5c-support
-    chmod +x /usr/local/bin/bs5c-support
-
     log_info "Installing utilities..."
     apt-get install -y \
         avahi-utils \

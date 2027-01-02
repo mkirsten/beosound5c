@@ -274,6 +274,7 @@ run_system_setup() {
     install_system_packages
     install_python_packages
     install_udev_rules
+    bash "$SCRIPT_ROOT/install/modules/logind-power-keys.sh" || true
     configure_user_groups
     configure_boot
     setup_audio_hat
@@ -335,6 +336,12 @@ case "$SUBCOMMAND" in
             # Undo the guest Samba share older installs created (no-op after
             # the first run) — see install/modules/samba-cleanup.sh.
             bash "$INSTALL_DIR/install/modules/samba-cleanup.sh" || true
+            # Remove the retired remote-support command older installs added.
+            # Tailscale itself is left alone: the owner may be using it.
+            rm -f /usr/local/bin/bs5c-support
+            # Keep a remote's power key from shutting the Pi down — see
+            # install/modules/logind-power-keys.sh.
+            bash "$INSTALL_DIR/install/modules/logind-power-keys.sh" || true
         fi
         ;;
 
@@ -393,10 +400,6 @@ case "$SUBCOMMAND" in
         echo -e "${CYAN}║${NC}                                                          ${CYAN}║${NC}"
         echo -e "${CYAN}║${NC}  ${YELLOW}After a git pull:${NC}                                         ${CYAN}║${NC}"
         echo -e "${CYAN}║${NC}     ${GREEN}sudo ./install/install.sh update${NC}                        ${CYAN}║${NC}"
-        echo -e "${CYAN}║${NC}                                                          ${CYAN}║${NC}"
-        echo -e "${CYAN}║${NC}  ${YELLOW}Remote support:${NC}                                           ${CYAN}║${NC}"
-        echo -e "${CYAN}║${NC}     ${GREEN}bs5c-support${NC}                          (enable)          ${CYAN}║${NC}"
-        echo -e "${CYAN}║${NC}     ${GREEN}bs5c-support stop${NC}                     (disable)         ${CYAN}║${NC}"
         echo -e "${CYAN}║${NC}                                                          ${CYAN}║${NC}"
         echo -e "${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
         echo ""
